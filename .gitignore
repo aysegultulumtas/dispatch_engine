@@ -15,3 +15,7 @@ CLAUDE.md
 
 # Separate repo (Lovable-generated frontend) checked out inside this folder.
 dispatch-helper-ui/
+
+# kisisel notlar / AI promptlari - repoya girmez
+_private/
+*prompt*.md
