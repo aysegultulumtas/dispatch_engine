@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from dispatch_engine import __version__
 from dispatch_engine.domain import DispatchEngine, DomainError
+from dispatch_engine.infra.accounts import PostgresAccountStore
 from dispatch_engine.infra.db import async_session_maker
 from dispatch_engine.infra.db import engine as db_engine
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
@@ -20,16 +21,12 @@ from dispatch_engine.observability import RequestIdMiddleware, configure_logging
 
 from .idempotency import IdempotencyMiddleware
 from .ratelimit import rate_limit
-from .routes import dispatch_runs, jobs, technicians
-from .security import expected_api_key, require_api_key
+from .routes import auth, dispatch_runs, jobs, me, technicians
+from .security import TRUSTED_ORIGINS, expected_api_key
 
-# Local frontend dev servers only (Vite default 5173, Lovable-exported apps default 8080).
-# Tighten this to a real deployed origin before this ever leaves localhost.
-LOCAL_DEV_ORIGINS = [
-    "http://localhost:5173",
-    "http://localhost:8080",
-    "http://localhost:3000",
-]
+# Sign-in attempts per client address: a burst of 10, then one more a minute.
+LOGIN_BURST = 10
+LOGIN_REFILL_PER_MINUTE = 1
 
 
 @asynccontextmanager
@@ -54,7 +51,9 @@ def create_app() -> FastAPI:
     app.add_middleware(IdempotencyMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=LOCAL_DEV_ORIGINS,
+        # Browsers reach the API through the UI's own origin (a proxy), so CORS only
+        # matters for tools opened straight against the API during development.
+        allow_origins=sorted(TRUSTED_ORIGINS),
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["X-Request-ID", "X-Next-Cursor", "Retry-After"],
@@ -63,14 +62,24 @@ def create_app() -> FastAPI:
 
     app.state.engine = DispatchEngine()
     app.state.idempotency_store = PostgresIdempotencyStore(async_session_maker)
-    app.state.rate_limiter = RedisTokenBucket(Redis.from_url(REDIS_URL))
+    app.state.account_store = PostgresAccountStore(async_session_maker)
+    redis = Redis.from_url(REDIS_URL)
+    app.state.rate_limiter = RedisTokenBucket(redis)
+    app.state.login_limiter = RedisTokenBucket(
+        redis, capacity=LOGIN_BURST, refill_per_minute=LOGIN_REFILL_PER_MINUTE
+    )
 
-    # Everything that touches data lives under /v1, needs the key and is rate
-    # limited (in that order). /health, /ready and the docs stay open at the root.
-    v1 = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key), Depends(rate_limit)])
-    v1.include_router(technicians.router)
-    v1.include_router(jobs.router)
-    v1.include_router(dispatch_runs.router)
+    # Everything that touches data lives under /v1, needs a caller (API key or
+    # session) and is rate limited per caller, in that order; sign-in has its own
+    # limit. /health, /ready and the docs stay open at the root.
+    v1 = APIRouter(prefix="/v1")
+    v1.include_router(auth.router)
+    data = APIRouter(dependencies=[Depends(rate_limit)])
+    data.include_router(technicians.router)
+    data.include_router(jobs.router)
+    data.include_router(dispatch_runs.router)
+    data.include_router(me.router)
+    v1.include_router(data)
     app.include_router(v1)
 
     @app.exception_handler(DomainError)

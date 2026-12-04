@@ -1,11 +1,15 @@
 """Job use cases. Each write reads what it decides on with for_update=True and
 commits once, so the check and the change happen in one transaction (see
-infra/repository.py for the lock order)."""
+infra/repository.py for the lock order).
+
+Dispatchers may do everything here. A technician may read and progress only the
+jobs assigned to them; anyone else's job is a 404, not a 403, so its existence
+does not leak."""
 
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from dispatch_engine.domain import Job, JobStatus, booked_by_technician
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
@@ -13,43 +17,58 @@ from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 from ..deps import Engine, Repository
 from ..pagination import PageParams
 from ..schemas import AssignRequest, JobCreate, JobEventRead, JobRead, TransitionRequest
+from ..security import CurrentPrincipal, Principal, require_staff
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+staff_only = [Depends(require_staff)]
+
+_TECHNICIAN_MAY = frozenset({JobStatus.EN_ROUTE, JobStatus.ON_SITE, JobStatus.COMPLETED})
 
 
-async def _job_or_404(repo: RepositoryProtocol, job_id: UUID, *, for_update: bool = False) -> Job:
+async def _job_or_404(
+    repo: RepositoryProtocol,
+    job_id: UUID,
+    principal: Principal | None = None,
+    *,
+    for_update: bool = False,
+) -> Job:
     job = await repo.get_job(job_id, for_update=for_update)
-    if job is None:
+    visible = job is not None and (
+        principal is None or principal.is_staff or job.technician_id == principal.technician_id
+    )
+    if job is None or not visible:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found")
     return job
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post("", status_code=status.HTTP_201_CREATED, dependencies=staff_only)
 async def create_job(payload: JobCreate, repo: Repository) -> JobRead:
     job = await repo.add_job(payload.to_domain())
     await repo.commit()
     return JobRead.from_domain(job)
 
 
-@router.get("")
+@router.get("", dependencies=staff_only)
 async def list_jobs(repo: Repository, page: PageParams, response: Response) -> list[JobRead]:
     jobs = await repo.list_jobs(limit=page.fetch_limit, after=page.after)
     return [JobRead.from_domain(j) for j in page.apply(jobs, response)]
 
 
 @router.get("/{job_id}")
-async def get_job(job_id: UUID, repo: Repository) -> JobRead:
-    return JobRead.from_domain(await _job_or_404(repo, job_id))
+async def get_job(job_id: UUID, repo: Repository, principal: CurrentPrincipal) -> JobRead:
+    return JobRead.from_domain(await _job_or_404(repo, job_id, principal))
 
 
 @router.get("/{job_id}/events")
-async def list_job_events(job_id: UUID, repo: Repository) -> list[JobEventRead]:
+async def list_job_events(
+    job_id: UUID, repo: Repository, principal: CurrentPrincipal
+) -> list[JobEventRead]:
     """Audit trail: every status or schedule change of this job, oldest first, with its actor."""
-    await _job_or_404(repo, job_id)
+    await _job_or_404(repo, job_id, principal)
     return [JobEventRead.from_domain(e) for e in await repo.list_job_events(job_id)]
 
 
-@router.post("/{job_id}/dispatch")
+@router.post("/{job_id}/dispatch", dependencies=staff_only)
 async def dispatch_job(job_id: UUID, repo: Repository, engine: Engine) -> JobRead:
     """Quick dispatch: whoever can start it first. Greedy and cheap; a real solver
     must NOT run here — it belongs in the background worker (/dispatch-runs)."""
@@ -62,7 +81,7 @@ async def dispatch_job(job_id: UUID, repo: Repository, engine: Engine) -> JobRea
     return JobRead.from_domain(job)
 
 
-@router.post("/{job_id}/assign")
+@router.post("/{job_id}/assign", dependencies=staff_only)
 async def assign_job(job_id: UUID, payload: AssignRequest, repo: Repository) -> JobRead:
     """Manual placement (drag and drop): the server re-checks every rule."""
     technician = await repo.get_technician(payload.technician_id, for_update=True)
@@ -76,7 +95,7 @@ async def assign_job(job_id: UUID, payload: AssignRequest, repo: Repository) -> 
     return JobRead.from_domain(job)
 
 
-@router.post("/{job_id}/unassign")
+@router.post("/{job_id}/unassign", dependencies=staff_only)
 async def unassign_job(job_id: UUID, repo: Repository) -> JobRead:
     job = await _job_or_404(repo, job_id, for_update=True)
     job.unassign()
@@ -86,9 +105,14 @@ async def unassign_job(job_id: UUID, repo: Repository) -> JobRead:
 
 
 @router.post("/{job_id}/transition")
-async def transition_job(job_id: UUID, payload: TransitionRequest, repo: Repository) -> JobRead:
-    """Field progress (en route, on site, completed) and cancellation."""
-    job = await _job_or_404(repo, job_id, for_update=True)
+async def transition_job(
+    job_id: UUID, payload: TransitionRequest, repo: Repository, principal: CurrentPrincipal
+) -> JobRead:
+    """Field progress (en route, on site, completed) and cancellation; cancelling
+    is the dispatcher's call, not the technician's."""
+    if not principal.is_staff and payload.to not in _TECHNICIAN_MAY:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="dispatcher access only")
+    job = await _job_or_404(repo, job_id, principal, for_update=True)
     job.transition_to(payload.to)
     await repo.update_job(job)
     await repo.commit()
@@ -96,6 +120,6 @@ async def transition_job(job_id: UUID, payload: TransitionRequest, repo: Reposit
 
 
 @router.post("/{job_id}/complete")
-async def complete_job(job_id: UUID, repo: Repository) -> JobRead:
+async def complete_job(job_id: UUID, repo: Repository, principal: CurrentPrincipal) -> JobRead:
     """Kept for existing clients; same as transition to completed."""
-    return await transition_job(job_id, TransitionRequest(to=JobStatus.COMPLETED), repo)
+    return await transition_job(job_id, TransitionRequest(to=JobStatus.COMPLETED), repo, principal)

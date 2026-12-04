@@ -13,14 +13,15 @@ import redis
 from rq import Queue
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from dispatch_engine.domain import DispatchRun, DispatchRunStatus
+from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
-from dispatch_engine.infra.orm import DispatchRunRow, IdempotencyKeyRow
+from dispatch_engine.infra.orm import DispatchRunRow, IdempotencyKeyRow, SessionRow
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.infra.queue import REDIS_URL
 from dispatch_engine.worker.maintenance import sweep
@@ -88,6 +89,21 @@ async def _seed(queue: Queue) -> dict[str, UUID]:
             .values(created_at=_age(timedelta(hours=25)))
         )
         await s.commit()
+
+        accounts = PostgresAccountStore(session_maker)
+        person = await accounts.add(
+            Account(email="sweep@example.com", name="Sweep", role=Role.DISPATCHER), "x"
+        )
+        await accounts.open_session(person)
+        await accounts.open_session(person)
+        await s.execute(
+            update(SessionRow)
+            .where(
+                SessionRow.token_hash == (await s.execute(select(SessionRow.token_hash))).scalar()
+            )
+            .values(expires_at=_age(timedelta(minutes=1)))
+        )
+        await s.commit()
     await engine.dispose()
     return ids
 
@@ -146,6 +162,7 @@ def test_sweep_applies_every_rule(monkeypatch: pytest.MonkeyPatch) -> None:
             "failed_stale_runs": 1,
             "requeued_runs": 1,
             "purged_keys": 1,
+            "expired_sessions": 1,
         }
         asyncio.run(_assert_and_drop(ids, queue))
     finally:

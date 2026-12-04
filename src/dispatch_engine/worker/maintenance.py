@@ -6,6 +6,7 @@ Rules are fixed on purpose (no configuration to get wrong):
 - a run `running` for more than 15 minutes is failed ("stale: worker lost")
 - a run `queued` for more than 5 minutes whose RQ job is gone (or already
   finished without ever starting the run) is re-enqueued under the same id
+- expired sign-in sessions are deleted
 
 Scheduling: schedule_sweeps() enqueues one sweep at worker start with an RQ
 Repeat; after each sweep the worker re-schedules the next one an hour later, and
@@ -25,6 +26,7 @@ from rq.job import Job, JobStatus
 from rq.repeat import Repeat
 
 from dispatch_engine.domain import DispatchRunStatus
+from dispatch_engine.infra.accounts import PostgresAccountStore
 from dispatch_engine.infra.idempotency import KEY_TTL, PostgresIdempotencyStore
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.infra.queue import dispatch_queue
@@ -78,12 +80,14 @@ async def sweep(queue: Queue) -> dict[str, int]:
                     requeued += 1
 
         purged = await PostgresIdempotencyStore(session_maker).purge_expired(now - KEY_TTL)
+        expired_sessions = await PostgresAccountStore(session_maker).purge_expired_sessions(now)
 
     counts = {
         "deleted_runs": deleted,
         "failed_stale_runs": len(stale),
         "requeued_runs": requeued,
         "purged_keys": purged,
+        "expired_sessions": expired_sessions,
     }
     log.info("maintenance sweep", **counts)
     return counts

@@ -3,7 +3,7 @@ from datetime import timedelta
 from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 
 from dispatch_engine.domain import DispatchRun, DispatchRunStatus
@@ -12,8 +12,11 @@ from dispatch_engine.worker.tasks import enqueue_dispatch
 
 from ..deps import DispatchQueue, Repository
 from ..schemas import DispatchRunRead
+from ..security import require_staff
 
-router = APIRouter(prefix="/dispatch-runs", tags=["dispatch"])
+router = APIRouter(
+    prefix="/dispatch-runs", tags=["dispatch"], dependencies=[Depends(require_staff)]
+)
 
 EVENT_POLL_INTERVAL = 1.0  # seconds between status checks while streaming
 EVENT_STREAM_TIMEOUT = timedelta(minutes=10)  # a client never holds a connection longer

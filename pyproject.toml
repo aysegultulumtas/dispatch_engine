@@ -25,6 +25,7 @@ dependencies = [
     "opentelemetry-instrumentation-redis>=0.65b0",
     "ortools>=9.15.6755",
     "tzdata>=2026.4",
+    "argon2-cffi>=25.1.0",
 ]
 
 [dependency-groups]

@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from dispatch_engine.api.app import create_app
 from dispatch_engine.api.deps import get_queue, get_repository
-from dispatch_engine.api.ratelimit import rate_limit
+from dispatch_engine.api.ratelimit import login_rate_limit, rate_limit
+from dispatch_engine.infra.accounts import InMemoryAccountStore
 from dispatch_engine.infra.idempotency import InMemoryIdempotencyStore
 from dispatch_engine.infra.memory import InMemoryRepository
 
@@ -55,8 +56,16 @@ def repo() -> InMemoryRepository:
 
 
 @pytest.fixture
+def accounts() -> InMemoryAccountStore:
+    return InMemoryAccountStore()
+
+
+@pytest.fixture
 def app(
-    queue: FakeQueue, idempotency_store: InMemoryIdempotencyStore, repo: InMemoryRepository
+    queue: FakeQueue,
+    idempotency_store: InMemoryIdempotencyStore,
+    repo: InMemoryRepository,
+    accounts: InMemoryAccountStore,
 ) -> FastAPI:
     # Fresh app + in-memory repository per test: no Postgres needed for API tests,
     # keeps CI fast (Postgres-backed behavior is covered by test_postgres_repository.py).
@@ -64,12 +73,15 @@ def app(
     app.dependency_overrides[get_repository] = lambda: repo
     app.dependency_overrides[get_queue] = lambda: queue
     app.dependency_overrides[rate_limit] = lambda: None  # real Redis: tests/test_ratelimit.py
+    app.dependency_overrides[login_rate_limit] = lambda: None
     app.state.idempotency_store = idempotency_store
+    app.state.account_store = accounts
     return app
 
 
 @pytest.fixture
 def client(app: FastAPI) -> Iterator[TestClient]:
-    with TestClient(app) as c:
+    # https: the session cookie is Secure, and a client must not send it over http.
+    with TestClient(app, base_url="https://testserver") as c:
         c.headers["X-API-Key"] = TEST_API_KEY  # every test is authenticated unless it opts out
         yield c

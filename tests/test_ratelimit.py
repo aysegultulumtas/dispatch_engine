@@ -8,11 +8,14 @@ from uuid import uuid4
 
 import pytest
 import redis
+from fastapi import Request
 from fastapi.testclient import TestClient
 from redis.asyncio import Redis
 
 from dispatch_engine.api.app import create_app
 from dispatch_engine.api.deps import get_queue, get_repository
+from dispatch_engine.api.ratelimit import login_rate_limit
+from dispatch_engine.infra.accounts import InMemoryAccountStore
 from dispatch_engine.infra.memory import InMemoryRepository
 from dispatch_engine.infra.queue import REDIS_URL
 from dispatch_engine.infra.ratelimit import CAPACITY, RedisTokenBucket
@@ -71,3 +74,32 @@ def test_redis_outage_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     with client:
         assert client.get("/v1/jobs").status_code == 200  # allowed, with a warning logged
+
+
+def test_sign_in_attempts_are_limited_per_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    try:
+        redis.Redis.from_url(REDIS_URL).ping()
+    except redis.RedisError as exc:
+        _unreachable(str(exc))
+    client, _ = _limited_client(monkeypatch)
+    client.app.state.account_store = InMemoryAccountStore()  # type: ignore[attr-defined]
+    client.app.state.login_limiter = RedisTokenBucket(  # type: ignore[attr-defined]
+        Redis.from_url(REDIS_URL), capacity=3, refill_per_minute=1
+    )
+    client.app.dependency_overrides[login_rate_limit] = _fresh_address  # type: ignore[attr-defined]
+    with client:
+        body = {"email": "nobody@example.com", "password": "guess"}
+        statuses = [client.post("/v1/auth/login", json=body).status_code for _ in range(5)]
+    assert statuses[:3] == [401, 401, 401]
+    assert statuses[3:] == [429, 429]
+
+
+_ADDRESS = f"test-{uuid4()}"
+
+
+async def _fresh_address(request: Request) -> None:
+    # The real dependency keys by client address, which TestClient fixes to
+    # "testclient"; a unique address keeps this test's bucket its own.
+    from dispatch_engine.api.ratelimit import _spend
+
+    await _spend(request.app.state.login_limiter, f"login:{_ADDRESS}")

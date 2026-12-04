@@ -1,10 +1,13 @@
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
 from ..deps import Repository
 from ..pagination import PageParams
 from ..schemas import TechnicianCreate, TechnicianRead
+from ..security import require_staff
 
-router = APIRouter(prefix="/technicians", tags=["technicians"])
+router = APIRouter(
+    prefix="/technicians", tags=["technicians"], dependencies=[Depends(require_staff)]
+)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

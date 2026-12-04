@@ -220,6 +220,11 @@ class PostgresRepository:
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
+    async def list_jobs_for_technician(self, technician_id: UUID) -> list[Job]:
+        stmt = select(JobRow).where(JobRow.technician_id == technician_id)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_job_to_domain(row) for row in rows]
+
     async def update_job(self, job: Job) -> None:
         row = await self._session.get(JobRow, job.id)
         if row is None:

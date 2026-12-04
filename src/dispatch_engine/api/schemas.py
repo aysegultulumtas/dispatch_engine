@@ -18,6 +18,7 @@ from dispatch_engine.domain import (
     Technician,
     TimeWindow,
 )
+from dispatch_engine.infra.accounts import Account, Role
 
 NonEmptyStr = Annotated[str, Field(min_length=1, max_length=100)]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
@@ -236,4 +237,31 @@ class DispatchRunRead(BaseModel):
                 for a in r.assignments
             ],
             error=r.error,
+        )
+
+
+class LoginRequest(BaseModel):
+    email: Annotated[str, Field(min_length=3, max_length=254)]
+    password: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class AccountRead(BaseModel):
+    """The signed-in caller. `id`/`email` are null for the API key."""
+
+    id: UUID | None
+    email: str | None
+    name: str
+    role: Role
+    technician_id: UUID | None
+
+    @classmethod
+    def from_account(cls, account: Account | None, role: Role) -> "AccountRead":
+        if account is None:
+            return cls(id=None, email=None, name="API key", role=role, technician_id=None)
+        return cls(
+            id=account.id,
+            email=account.email,
+            name=account.name,
+            role=account.role,
+            technician_id=account.technician_id,
         )

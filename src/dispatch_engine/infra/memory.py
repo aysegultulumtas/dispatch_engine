@@ -87,6 +87,9 @@ class InMemoryRepository:
     async def list_open_jobs(self) -> list[Job]:
         return [j for j in self._jobs.values() if j.is_open]
 
+    async def list_jobs_for_technician(self, technician_id: UUID) -> list[Job]:
+        return [j for j in self._jobs.values() if j.technician_id == technician_id]
+
     async def update_job(self, job: Job) -> None:
         self._jobs[job.id] = job  # already the same object; kept for interface parity
         previous_status, previous_tech, previous_start = self._job_state[job.id]

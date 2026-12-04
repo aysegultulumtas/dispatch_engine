@@ -1,29 +1,26 @@
-"""Per-API-key rate limit on every /v1 route (see infra/ratelimit.py for the bucket).
+"""Rate limits (see infra/ratelimit.py for the bucket).
 
-Runs after require_api_key, so only authenticated callers spend tokens. The
-bucket is keyed by a hash of the key, never the secret itself. If Redis is
-down the request is allowed and a warning is logged (fail-open): the broker
-being unavailable already stops batch dispatch, and taking the whole API down
-with it would turn one outage into two.
+- every /v1 route: per caller (an account, or the API key by hash), after
+  authentication so only known callers spend tokens;
+- sign-in: per client address, much tighter, to slow password guessing.
+
+If Redis is down the request is allowed and a warning is logged (fail-open): the
+broker being unavailable already stops batch dispatch, and taking the whole API
+down with it would turn one outage into two.
 """
 
-import hashlib
-from typing import Annotated
-
 import structlog
-from fastapi import HTTPException, Request, Security, status
+from fastapi import HTTPException, Request, status
 from redis.exceptions import RedisError
 
 from dispatch_engine.infra.ratelimit import RedisTokenBucket
 
-from .security import api_key_header
+from .security import CurrentPrincipal
 
 log = structlog.get_logger(__name__)
 
 
-async def rate_limit(request: Request, presented: Annotated[str, Security(api_key_header)]) -> None:
-    limiter: RedisTokenBucket = request.app.state.rate_limiter
-    caller = hashlib.sha256(presented.encode()).hexdigest()[:16]
+async def _spend(limiter: RedisTokenBucket, caller: str) -> None:
     try:
         decision = await limiter.take(caller)
     except RedisError as exc:
@@ -35,3 +32,12 @@ async def rate_limit(request: Request, presented: Annotated[str, Security(api_ke
             detail="rate limit exceeded",
             headers={"Retry-After": str(decision.retry_after)},
         )
+
+
+async def rate_limit(request: Request, principal: CurrentPrincipal) -> None:
+    await _spend(request.app.state.rate_limiter, principal.rate_key)
+
+
+async def login_rate_limit(request: Request) -> None:
+    address = request.client.host if request.client else "unknown"
+    await _spend(request.app.state.login_limiter, f"login:{address}")

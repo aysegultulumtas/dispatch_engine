@@ -11,7 +11,7 @@ def test_missing_key_is_401(app: FastAPI) -> None:
     with TestClient(app) as anonymous:
         r = anonymous.get("/v1/technicians")
     assert r.status_code == 401
-    assert r.json()["detail"] == "invalid or missing API key"
+    assert r.json()["detail"] == "authentication required"
 
 
 def test_wrong_key_is_401(client: TestClient) -> None:
@@ -30,9 +30,17 @@ def test_health_ready_and_docs_stay_open(app: FastAPI) -> None:
 
 def test_openapi_declares_the_security_scheme(client: TestClient) -> None:
     spec = client.get("/openapi.json").json()
-    scheme = spec["components"]["securitySchemes"]["APIKeyHeader"]
-    assert scheme == {"type": "apiKey", "in": "header", "name": "X-API-Key"}
-    assert spec["paths"]["/v1/technicians"]["get"]["security"] == [{"APIKeyHeader": []}]
+    schemes = spec["components"]["securitySchemes"]
+    assert schemes["APIKeyHeader"] == {"type": "apiKey", "in": "header", "name": "X-API-Key"}
+    assert schemes["APIKeyCookie"] == {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-dispatch_session",
+    }
+    assert spec["paths"]["/v1/technicians"]["get"]["security"] == [
+        {"APIKeyHeader": []},
+        {"APIKeyCookie": []},
+    ]
     assert "security" not in spec["paths"]["/health"]["get"]
 
 

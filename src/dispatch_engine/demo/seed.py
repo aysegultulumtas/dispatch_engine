@@ -4,6 +4,10 @@ Eight technicians based around the city, forty jobs with arrival windows,
 priorities and durations, a handful already booked so the day does not start
 empty. Everything is fictional; phone numbers use a +90 000 prefix that cannot
 be dialled. Same seed and day, same data.
+
+Demo sign-ins are public on purpose (the login page lists them): one dispatcher
+and one per technician. Admin accounts are never created here and survive a
+reset; an operator creates them with `python -m dispatch_engine.admin`.
 """
 
 import random
@@ -24,11 +28,24 @@ from dispatch_engine.domain import (
     Technician,
     TimeWindow,
 )
+from dispatch_engine.infra.accounts import Role, hash_password
+from dispatch_engine.infra.orm import AccountRow
 from dispatch_engine.infra.postgres import PostgresRepository
 
 SEED = 2026
 JOB_COUNT = 40
 PREBOOKED = 8
+
+DEMO_DISPATCHER_EMAIL = "dispatcher@example.com"
+DEMO_DISPATCHER_PASSWORD = "dispatcher-demo"
+DEMO_TECHNICIAN_PASSWORD = "technician-demo"
+
+_ASCII = str.maketrans("ıİşŞçÇğĞöÖüÜ", "iIsScCgGoOuU")
+
+
+def technician_email(name: str) -> str:
+    """'Ayşe Arslan' -> 'ayse.arslan@example.com' (RFC 2606 reserved domain)."""
+    return f"{name.translate(_ASCII).lower().replace(' ', '.')}@example.com"
 
 
 @dataclass(frozen=True)
@@ -163,17 +180,49 @@ def build_demo(day: date, seed: int = SEED) -> tuple[list[Technician], list[Job]
     return technicians, jobs
 
 
+_WIPE = (
+    "DELETE FROM sessions",
+    "DELETE FROM users WHERE role <> 'admin'",
+    "DELETE FROM job_events",
+    "DELETE FROM jobs",
+    "DELETE FROM technicians",
+    "DELETE FROM dispatch_runs",
+    "DELETE FROM idempotency_keys",
+)
+
+
 async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
-    """Wipe every table and load the demo day. Returns (technicians, jobs)."""
-    await session.execute(
-        text("TRUNCATE job_events, jobs, technicians, dispatch_runs, idempotency_keys")
-    )
+    """Wipe all operational data (admins excepted) and load the demo day.
+    Returns (technicians, jobs)."""
+    for statement in _WIPE:
+        await session.execute(text(statement))
     repo = PostgresRepository(session, actor="demo")
     technicians, jobs = build_demo(day)
     for technician in technicians:
         await repo.add_technician(technician)
     for job in jobs:
         await repo.add_job(job)
+
+    dispatcher_hash = hash_password(DEMO_DISPATCHER_PASSWORD)
+    technician_hash = hash_password(DEMO_TECHNICIAN_PASSWORD)
+    session.add(
+        AccountRow(
+            email=DEMO_DISPATCHER_EMAIL,
+            name="Demo Dispatcher",
+            password_hash=dispatcher_hash,
+            role=Role.DISPATCHER.value,
+        )
+    )
+    for technician in technicians:
+        session.add(
+            AccountRow(
+                email=technician_email(technician.name),
+                name=technician.name,
+                password_hash=technician_hash,
+                role=Role.TECHNICIAN.value,
+                technician_id=technician.id,
+            )
+        )
 
     # Book a few by hand-style greedy dispatch so the day does not open empty.
     engine = DispatchEngine()

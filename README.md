@@ -96,12 +96,34 @@ assignments lock the technician's row, so two dispatchers can never book the
 same hour twice. Times are stored in UTC; shifts are wall-clock times in the
 operating timezone (Europe/Istanbul).
 
-### Authentication
+### Authentication and roles
 
-Every `/v1` endpoint requires the header
-`X-API-Key: <API_KEY>` (compared in constant time); missing or wrong → `401`.
-The scheme is declared in OpenAPI, so `/docs` has an "Authorize" button.
-Single shared key by design — see "Known limits".
+Every `/v1` endpoint needs a caller; missing or invalid → `401`. Two ways in,
+both declared in OpenAPI:
+
+- **People** sign in with `POST /v1/auth/login {email, password}` (Argon2id
+  hashes) and get a server-side session in a cookie: `__Host-` prefixed,
+  `HttpOnly`, `Secure`, `SameSite=Lax`, 12 hours. Only the token's SHA-256 is
+  stored, so a database dump does not hand out sessions; `POST /v1/auth/logout`
+  revokes it. Cookie-authenticated writes from another site are refused (Fetch
+  Metadata, then `Origin`). The browser UI reaches the API through its own
+  origin (a proxy), so the cookie is first-party on every browser, including
+  Safari and iOS.
+- **Machines** (scripts, CI) send `X-API-Key: <API_KEY>`, compared in constant
+  time, with full access.
+
+Roles: `dispatcher` and `admin` use the whole API; a `technician` account is
+tied to one technician and may only read its own jobs (`GET /v1/me/jobs`,
+`GET /v1/jobs/{id}`) and move them `en_route → on_site → completed`. Someone
+else's job is a `404`, not a `403`, so its existence does not leak.
+
+Accounts: the demo reset seeds a dispatcher and one account per technician
+(public demo credentials, listed on the sign-in page). Real accounts are
+created by an operator; the password is read from the terminal:
+
+```sh
+docker compose run --rm migrate python -m dispatch_engine.admin create-account   --email ops@example.com --name "Ops" --role admin
+```
 
 ### Idempotency
 
@@ -132,9 +154,11 @@ curl -N -H "X-API-Key: dev-local-key" http://localhost:8000/v1/dispatch-runs/<id
 
 ### Rate limiting
 
-Every `/v1` request spends one token from a per-API-key bucket in Redis
-(atomic Lua script): 120 tokens of burst, refilled at 60 per minute. An empty
-bucket answers `429` with a `Retry-After` header (seconds). If Redis is
+Every `/v1` request spends one token from its caller's bucket in Redis (per
+account, or per API key by hash; atomic Lua script): 120 tokens of burst,
+refilled at 60 per minute. Sign-in has its own, tighter bucket per client
+address (10, then one a minute). An empty bucket answers `429` with a
+`Retry-After` header (seconds). If Redis is
 unreachable the request is allowed and a warning is logged (fail-open) — a
 broker outage already pauses batch dispatch, and it must not take the whole
 API with it.
@@ -188,6 +212,7 @@ stays the source of truth even if Redis is momentarily down.
   3 sentinels, quorum 2) is the standard fix and is deliberately deferred until
   a real production deployment; it is not worth the operational surface for a
   local/portfolio stack.
-- **One shared API key, no users or roles.** Enough to keep the API off the
-  public internet; per-user auth (OAuth2/JWT) is only justified once there are
-  multiple principals (a multi-user or SaaS deployment).
+- **Accounts are local, one organisation.** No SSO/OAuth, no password reset by
+  email, no multi-tenancy: a pilot company's handful of dispatchers and
+  technicians is created by an operator. The machine API key is a single
+  shared secret with full access.

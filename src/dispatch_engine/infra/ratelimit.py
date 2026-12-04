@@ -2,8 +2,9 @@
 
 The whole check-and-decrement runs as one Lua script so two API processes can
 never both spend the last token. Redis' own clock (TIME) is the reference, so
-skew between API replicas does not matter. Limits are fixed: 120 requests of
-burst, refilled at 60 per minute.
+skew between API replicas does not matter. Limits are fixed per bucket: the
+API default is 120 requests of burst refilled at 60 per minute; sign-in uses a
+far tighter one (see api/app.py).
 """
 
 from dataclasses import dataclass
@@ -50,15 +51,19 @@ class Decision:
 
 
 class RedisTokenBucket:
-    def __init__(self, redis: Redis) -> None:
+    def __init__(
+        self, redis: Redis, capacity: int = CAPACITY, refill_per_minute: float = REFILL_PER_MINUTE
+    ) -> None:
         self._redis = redis
         self._take = redis.register_script(_TAKE)
+        self._capacity = capacity
+        self._refill_per_sec = refill_per_minute / 60
 
     async def take(self, caller: str) -> Decision:
         """Spend one token from `caller`'s bucket. Raises redis.RedisError when
         Redis cannot be reached — the caller decides what that means."""
         allowed, retry_after = await self._take(
-            keys=[f"ratelimit:{caller}"], args=[CAPACITY, REFILL_PER_MINUTE / 60]
+            keys=[f"ratelimit:{caller}"], args=[self._capacity, self._refill_per_sec]
         )
         return Decision(allowed=bool(allowed), retry_after=int(retry_after))
 

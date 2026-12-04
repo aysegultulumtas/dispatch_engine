@@ -30,6 +30,7 @@ from dispatch_engine.domain import (
     Technician,
     TimeWindow,
 )
+from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -291,3 +292,20 @@ async def test_concurrent_assignments_cannot_double_book_a_technician(
     assert loser.json()["code"] == "schedule_conflict"
     open_jobs = await PostgresRepository(session, actor="test").list_open_jobs()
     assert len(open_jobs) == 1
+
+
+async def test_account_store_sessions_expire_and_close(session: AsyncSession) -> None:
+    store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))
+    person = await store.add(
+        Account(email="Ops@Example.com", name="Ops", role=Role.DISPATCHER), hash_password("pw-123")
+    )
+    assert await store.authenticate("ops@example.com", "wrong") is None
+    signed_in = await store.authenticate("OPS@example.com", "pw-123")
+    assert signed_in is not None and signed_in.id == person.id
+
+    token = await store.open_session(person)
+    assert (await store.account_for(token)) == person
+    assert await store.account_for("forged-token") is None
+    assert await store.purge_expired_sessions(datetime.now(UTC)) == 0
+    assert await store.purge_expired_sessions(datetime.now(UTC) + timedelta(days=1)) == 1
+    assert await store.account_for(token) is None
