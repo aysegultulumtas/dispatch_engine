@@ -30,6 +30,7 @@ async def _run_or_404(repo: RepositoryProtocol, run_id: UUID) -> DispatchRun:
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 async def create_dispatch_run(repo: Repository, queue: DispatchQueue) -> DispatchRunRead:
     run = await repo.add_dispatch_run(DispatchRun())
+    await repo.commit()  # the worker must be able to read the run before it is enqueued
     # enqueue talks to Redis synchronously; run it off the event loop so a
     # slow/unavailable broker doesn't stall every other request being served.
     await anyio.to_thread.run_sync(enqueue_dispatch, queue, run.id)

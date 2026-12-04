@@ -1,33 +1,64 @@
-from .engine import DispatchEngine
+from .engine import Booked, DispatchEngine
 from .exceptions import (
     CapacityExceeded,
     DomainError,
     InvalidTransition,
     NoAvailableTechnician,
+    ScheduleConflict,
     SkillMismatch,
+    TechnicianUnavailable,
 )
+from .geo import GeoPoint, distance_km, travel_minutes
 from .models import (
+    OPEN_STATUSES,
     Assignment,
     DispatchRun,
     DispatchRunStatus,
     Job,
     JobEvent,
+    JobEventKind,
     JobStatus,
+    Priority,
     Technician,
+    TimeWindow,
+)
+from .scheduling import (
+    OPERATING_TZ,
+    booked_by_technician,
+    check_fit,
+    earliest_start,
+    local_day,
+    shift_bounds,
 )
 
 __all__ = [
+    "OPEN_STATUSES",
+    "OPERATING_TZ",
     "Assignment",
+    "Booked",
     "CapacityExceeded",
     "DispatchEngine",
     "DispatchRun",
     "DispatchRunStatus",
     "DomainError",
+    "GeoPoint",
     "InvalidTransition",
     "Job",
     "JobEvent",
+    "JobEventKind",
     "JobStatus",
     "NoAvailableTechnician",
+    "Priority",
+    "ScheduleConflict",
     "SkillMismatch",
     "Technician",
+    "TechnicianUnavailable",
+    "TimeWindow",
+    "booked_by_technician",
+    "check_fit",
+    "distance_km",
+    "earliest_start",
+    "local_day",
+    "shift_bounds",
+    "travel_minutes",
 ]

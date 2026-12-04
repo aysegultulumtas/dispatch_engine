@@ -20,6 +20,12 @@ Starts Postgres + Redis, applies migrations (`migrate` service), then serves
 the API on <http://localhost:8000> and starts the background `worker`.
 Interactive docs: <http://localhost:8000/docs>.
 
+Load a realistic demo day (8 technicians, 40 jobs in Istanbul; **wipes all data**):
+
+```sh
+docker compose run --rm migrate python -m dispatch_engine.demo reset
+```
+
 ## Run locally
 
 Requires [uv](https://docs.astral.sh/uv/) and Docker (for Postgres + Redis).
@@ -62,18 +68,33 @@ the root so probes never depend on an API version.
 
 | Method | Path                            | Notes                                           |
 | ------ | ------------------------------- | ----------------------------------------------- |
-| POST   | `/v1/technicians`               | `{name, max_jobs, skills[]}`                    |
+| POST   | `/v1/technicians`               | `{name, max_jobs, skills[], shift_start?, shift_end?, home_lat?, home_lng?}` |
 | GET    | `/v1/technicians`               | includes current `load`; paginated              |
-| POST   | `/v1/jobs`                      | `{title, skill}`                                |
+| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_*?, notes?}` |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated                               |
-| GET    | `/v1/jobs/{id}/events`          | audit trail: every status change + actor        |
-| POST   | `/v1/jobs/{id}/dispatch`        | synchronous; least-loaded technician with skill |
-| POST   | `/v1/jobs/{id}/complete`        | frees the technician's slot                     |
+| GET    | `/v1/jobs/{id}/events`          | audit trail: status and schedule changes + actor |
+| POST   | `/v1/jobs/{id}/dispatch`        | synchronous; whoever can start it first          |
+| POST   | `/v1/jobs/{id}/assign`          | `{technician_id, scheduled_start}`; place or move by hand, every rule re-checked |
+| POST   | `/v1/jobs/{id}/unassign`        | back to the queue, until the technician sets off |
+| POST   | `/v1/jobs/{id}/transition`      | `{to: en_route\|on_site\|completed\|cancelled}` |
+| POST   | `/v1/jobs/{id}/complete`        | same as transition to `completed`               |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs/{id}`        | poll for `queued\|running\|succeeded\|failed`   |
 | GET    | `/v1/dispatch-runs/{id}/events` | Server-Sent Events, closes on a terminal status |
 | GET    | `/health`                       | liveness, no dependencies checked               |
 | GET    | `/ready`                        | readiness, pings Postgres + Redis               |
+
+### Scheduling rules
+
+A job's lifecycle is `pending → assigned → en_route → on_site → completed`,
+with `cancelled` reachable from any open state. Assigning checks, on the
+server and in one transaction: skill, the technician's open-job cap, their
+shift, the customer's arrival window, and overlap with their other jobs with
+drive time in between (haversine distance, road factor 1.3, 25 km/h). A
+violation is `409 {"detail": "<why>", "code": "<rule>"}`. Concurrent
+assignments lock the technician's row, so two dispatchers can never book the
+same hour twice. Times are stored in UTC; shifts are wall-clock times in the
+operating timezone (Europe/Istanbul).
 
 ### Authentication
 

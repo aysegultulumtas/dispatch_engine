@@ -67,6 +67,7 @@ async def sweep(queue: Queue) -> dict[str, int]:
             for run in stale:
                 run.fail("stale: worker lost")
                 await repo.update_dispatch_run(run)
+            await repo.commit()
 
             requeued = 0
             for run in await repo.list_stale_dispatch_runs(

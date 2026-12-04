@@ -12,6 +12,7 @@ tests/test_postgres_repository.py's session fixture).
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from uuid import UUID
 
 import structlog
@@ -19,7 +20,14 @@ from rq import Queue, Retry, get_current_job
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from dispatch_engine.domain import DispatchEngine, DispatchRunStatus, JobStatus
+from dispatch_engine.domain import (
+    Assignment,
+    DispatchEngine,
+    DispatchRunStatus,
+    DomainError,
+    JobStatus,
+    booked_by_technician,
+)
 from dispatch_engine.infra.db import DATABASE_URL
 from dispatch_engine.infra.postgres import PostgresRepository
 
@@ -67,29 +75,34 @@ async def _run_dispatch(run_id: str) -> None:
 
         run.start()
         await repo.update_dispatch_run(run)
+        await repo.commit()
 
         try:
-            pending = [j for j in await repo.list_jobs() if j.status is JobStatus.PENDING]
-            technicians = {t.id: t for t in await repo.list_technicians()}
-            assignments = DispatchEngine().dispatch_all(pending, technicians.values())
-
-            for job in pending:
-                if job.status is not JobStatus.PENDING:  # got assigned
-                    await repo.update_job(job)
-            for technician_id in {a.technician_id for a in assignments}:
-                await repo.update_technician(technicians[technician_id])
-
-            run.succeed(assignments)
+            now = datetime.now(UTC)
+            # Plan on a snapshot without holding locks: solving can take a while
+            # and request handlers must not queue up behind it.
+            plan = DispatchEngine().dispatch_all(
+                [j for j in await repo.list_jobs() if j.status is JobStatus.PENDING],
+                await repo.list_technicians(),
+                booked_by_technician(await repo.list_open_jobs()),
+                not_before=now,
+            )
+            await repo.commit()  # end the snapshot's read transaction
+            applied = await _apply(repo, plan, now)
+            run.succeed(applied)
             await repo.update_dispatch_run(run)
+            await repo.commit()
             log.info(
                 "dispatch run succeeded",
-                pending=len(pending),
-                assigned=len(assignments),
+                planned=len(plan),
+                assigned=len(applied),
                 solver="min_cost_flow",
             )
         except Exception as exc:
+            await session.rollback()  # nothing from a half-applied plan survives
             run.fail(str(exc))
             await repo.update_dispatch_run(run)
+            await repo.commit()
             retryable = isinstance(exc, _RETRYABLE)
             log.exception("dispatch run failed", retryable=retryable)
             if not retryable:
@@ -97,3 +110,34 @@ async def _run_dispatch(run_id: str) -> None:
                 if rq_job is not None:
                     rq_job.retries_left = 0
             raise
+
+
+async def _apply(
+    repo: PostgresRepository, plan: list[Assignment], now: datetime
+) -> list[Assignment]:
+    """Re-check the plan against the current state under locks and write it in one
+    transaction. Whatever changed while solving (a job dispatched by hand, a
+    technician deactivated) wins; that assignment is dropped, the rest still land."""
+    technicians = {t.id: t for t in await repo.list_technicians(for_update=True)}
+    booked = booked_by_technician(await repo.list_open_jobs())
+    applied = []
+    for assignment in plan:
+        job = await repo.get_job(assignment.job_id, for_update=True)
+        technician = technicians.get(assignment.technician_id)
+        start = assignment.scheduled_start
+        if (
+            job is None
+            or technician is None
+            or start is None
+            or job.status is not JobStatus.PENDING
+        ):
+            continue
+        try:
+            technician.take(job, start, booked[technician.id], not_before=now)
+        except DomainError as exc:
+            log.info("planned assignment no longer fits", job_id=str(job.id), reason=str(exc))
+            continue
+        booked[technician.id].append(job)
+        await repo.update_job(job)
+        applied.append(assignment)
+    return applied

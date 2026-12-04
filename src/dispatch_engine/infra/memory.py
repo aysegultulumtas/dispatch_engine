@@ -1,5 +1,6 @@
 """Dict-backed store. Async to match the Repository protocol (see repository.py);
-no real I/O happens here, the object already holds the current state in place."""
+no real I/O happens here, the object already holds the current state in place.
+Single-threaded by construction, so for_update and commit() have nothing to do."""
 
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from dispatch_engine.domain import (
     DispatchRunStatus,
     Job,
     JobEvent,
+    JobEventKind,
     JobStatus,
     Technician,
 )
@@ -37,52 +39,75 @@ class InMemoryRepository:
         self._actor = actor
         self._technicians: dict[UUID, Technician] = {}
         self._jobs: dict[UUID, Job] = {}
-        self._job_status: dict[UUID, JobStatus] = {}  # last persisted status, to spot a change
+        # last persisted (status, technician, start) per job, to spot a change
+        self._job_state: dict[UUID, tuple[JobStatus, UUID | None, datetime | None]] = {}
         self._job_events: list[JobEvent] = []
         self._dispatch_runs: dict[UUID, DispatchRun] = {}
         self._run_updated_at: dict[UUID, datetime] = {}  # mirrors the updated_at column
+
+    async def commit(self) -> None:
+        pass
+
+    def _with_open_jobs(self, technician: Technician) -> Technician:
+        # Same derivation as the Postgres row mapping: the slot count comes from the jobs.
+        technician.job_ids = [
+            j.id for j in self._jobs.values() if j.technician_id == technician.id and j.is_open
+        ]
+        return technician
 
     async def add_technician(self, technician: Technician) -> Technician:
         self._technicians[technician.id] = technician
         return technician
 
-    async def get_technician(self, technician_id: UUID) -> Technician | None:
-        return self._technicians.get(technician_id)
+    async def get_technician(
+        self, technician_id: UUID, *, for_update: bool = False
+    ) -> Technician | None:
+        technician = self._technicians.get(technician_id)
+        return self._with_open_jobs(technician) if technician else None
 
     async def list_technicians(
-        self, limit: int | None = None, after: Keyset | None = None
+        self, limit: int | None = None, after: Keyset | None = None, *, for_update: bool = False
     ) -> list[Technician]:
-        return _page(self._technicians.values(), limit, after)
+        return [self._with_open_jobs(t) for t in _page(self._technicians.values(), limit, after)]
 
     async def update_technician(self, technician: Technician) -> None:
-        # already the same object; kept for interface parity
         self._technicians[technician.id] = technician
 
     async def add_job(self, job: Job) -> Job:
         self._jobs[job.id] = job
-        self._job_status[job.id] = job.status
+        self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
         return job
 
-    async def get_job(self, job_id: UUID) -> Job | None:
+    async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None:
         return self._jobs.get(job_id)
 
     async def list_jobs(self, limit: int | None = None, after: Keyset | None = None) -> list[Job]:
         return _page(self._jobs.values(), limit, after)
 
+    async def list_open_jobs(self) -> list[Job]:
+        return [j for j in self._jobs.values() if j.is_open]
+
     async def update_job(self, job: Job) -> None:
         self._jobs[job.id] = job  # already the same object; kept for interface parity
-        previous = self._job_status[job.id]
-        if job.status is not previous:
+        previous_status, previous_tech, previous_start = self._job_state[job.id]
+        kind: JobEventKind | None = None
+        if job.status is not previous_status:
+            kind = JobEventKind.STATUS_CHANGED
+        elif (previous_tech, previous_start) != (job.technician_id, job.scheduled_start):
+            kind = JobEventKind.RESCHEDULED
+        if kind is not None:
             self._job_events.append(
                 JobEvent(
                     job_id=job.id,
-                    from_status=previous,
+                    kind=kind,
+                    from_status=previous_status,
                     to_status=job.status,
                     technician_id=job.technician_id,
+                    scheduled_start=job.scheduled_start,
                     actor=self._actor,
                 )
             )
-            self._job_status[job.id] = job.status
+        self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
 
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]:
         return [e for e in self._job_events if e.job_id == job_id]

@@ -1,28 +1,40 @@
 """PostgreSQL-backed repository. Converts between domain dataclasses and ORM rows;
-domain objects never touch SQLAlchemy directly."""
+domain objects never touch SQLAlchemy directly.
 
-from datetime import datetime
+Every read uses populate_existing: a domain object is rebuilt from what the
+database holds now, never from a row cached earlier in the same session (the SSE
+stream polls on one long-lived session; the worker re-reads after locking).
+"""
+
+from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, delete, select, tuple_
+from sqlalchemy import CursorResult, Select, delete, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from dispatch_engine.domain import (
+    OPEN_STATUSES,
     Assignment,
     DispatchRun,
     DispatchRunStatus,
+    GeoPoint,
     Job,
     JobEvent,
+    JobEventKind,
     JobStatus,
+    Priority,
     Technician,
+    TimeWindow,
 )
 
 from .orm import DispatchRunRow, JobEventRow, JobRow, TechnicianRow
 from .repository import Keyset
 
 _FINISHED = (DispatchRunStatus.SUCCEEDED.value, DispatchRunStatus.FAILED.value)
+_OPEN = [s.value for s in OPEN_STATUSES]
+_FRESH = {"populate_existing": True}
 
 
 def _technician_to_domain(row: TechnicianRow) -> Technician:
@@ -31,7 +43,13 @@ def _technician_to_domain(row: TechnicianRow) -> Technician:
         name=row.name,
         max_jobs=row.max_jobs,
         skills=frozenset(row.skills),
-        job_ids=[j.id for j in row.jobs if j.status != JobStatus.COMPLETED],
+        home=GeoPoint(row.home_lat, row.home_lng)
+        if row.home_lat is not None and row.home_lng is not None
+        else None,
+        shift_start=row.shift_start,
+        shift_end=row.shift_end,
+        active=row.active,
+        job_ids=[j.id for j in row.jobs if j.status in _OPEN],
         created_at=row.created_at,
     )
 
@@ -41,10 +59,52 @@ def _job_to_domain(row: JobRow) -> Job:
         id=row.id,
         title=row.title,
         skill=row.skill,
+        priority=Priority(row.priority),
+        duration_min=row.duration_min,
+        window=TimeWindow(row.window_start, row.window_end)
+        if row.window_start is not None and row.window_end is not None
+        else None,
+        location=GeoPoint(row.lat, row.lng)
+        if row.lat is not None and row.lng is not None
+        else None,
+        address=row.address,
+        customer_name=row.customer_name,
+        customer_phone=row.customer_phone,
+        notes=row.notes,
         status=JobStatus(row.status),
         technician_id=row.technician_id,
+        scheduled_start=row.scheduled_start,
         created_at=row.created_at,
     )
+
+
+def _write_job(row: JobRow, job: Job) -> None:
+    row.title = job.title
+    row.skill = job.skill
+    row.status = job.status.value
+    row.priority = job.priority.value
+    row.duration_min = job.duration_min
+    row.window_start = job.window.start if job.window else None
+    row.window_end = job.window.end if job.window else None
+    row.lat = job.location.lat if job.location else None
+    row.lng = job.location.lng if job.location else None
+    row.address = job.address
+    row.customer_name = job.customer_name
+    row.customer_phone = job.customer_phone
+    row.notes = job.notes
+    row.technician_id = job.technician_id
+    row.scheduled_start = job.scheduled_start
+
+
+def _write_technician(row: TechnicianRow, technician: Technician) -> None:
+    row.name = technician.name
+    row.max_jobs = technician.max_jobs
+    row.skills = sorted(technician.skills)
+    row.home_lat = technician.home.lat if technician.home else None
+    row.home_lng = technician.home.lng if technician.home else None
+    row.shift_start = technician.shift_start
+    row.shift_end = technician.shift_end
+    row.active = technician.active
 
 
 def _dispatch_run_to_domain(row: DispatchRunRow) -> DispatchRun:
@@ -52,7 +112,13 @@ def _dispatch_run_to_domain(row: DispatchRunRow) -> DispatchRun:
         id=row.id,
         status=DispatchRunStatus(row.status),
         assignments=[
-            Assignment(job_id=UUID(a["job_id"]), technician_id=UUID(a["technician_id"]))
+            Assignment(
+                job_id=UUID(a["job_id"]),
+                technician_id=UUID(a["technician_id"]),
+                scheduled_start=datetime.fromisoformat(a["scheduled_start"])
+                if a.get("scheduled_start")
+                else None,
+            )
             for a in row.assignments
         ],
         error=row.error,
@@ -64,82 +130,80 @@ def _job_event_to_domain(row: JobEventRow) -> JobEvent:
     return JobEvent(
         id=row.id,
         job_id=row.job_id,
+        kind=JobEventKind(row.kind),
         from_status=JobStatus(row.from_status),
         to_status=JobStatus(row.to_status),
         technician_id=row.technician_id,
+        scheduled_start=row.scheduled_start,
         actor=row.actor,
         created_at=row.created_at,
     )
 
 
+def _technicians() -> Select[tuple[TechnicianRow]]:
+    # selectinload: the open-job count needs the jobs, and lazy loading would
+    # raise MissingGreenlet under asyncio.
+    return select(TechnicianRow).options(selectinload(TechnicianRow.jobs))
+
+
 class PostgresRepository:
-    """One repository per request, backed by one AsyncSession (see api/deps.py).
-    `actor` is stamped on every job status change it writes ("api", "worker:<run_id>")."""
+    """One repository per request (or worker task), backed by one AsyncSession.
+    `actor` is stamped on every job change it writes ("api", "worker:<run_id>")."""
 
     def __init__(self, session: AsyncSession, actor: str) -> None:
         self._session = session
         self._actor = actor
 
-    async def add_technician(self, technician: Technician) -> Technician:
-        row = TechnicianRow(
-            id=technician.id,
-            name=technician.name,
-            max_jobs=technician.max_jobs,
-            skills=list(technician.skills),
-            created_at=technician.created_at,
-        )
-        self._session.add(row)
+    async def commit(self) -> None:
         await self._session.commit()
+
+    async def add_technician(self, technician: Technician) -> Technician:
+        row = TechnicianRow(id=technician.id, created_at=technician.created_at)
+        _write_technician(row, technician)
+        self._session.add(row)
+        await self._session.flush()
         return technician
 
-    async def get_technician(self, technician_id: UUID) -> Technician | None:
-        stmt = (
-            select(TechnicianRow)
-            .options(selectinload(TechnicianRow.jobs))  # avoid MissingGreenlet on lazy load
-            .where(TechnicianRow.id == technician_id)
-        )
-        row = (await self._session.execute(stmt)).scalar_one_or_none()
+    async def get_technician(
+        self, technician_id: UUID, *, for_update: bool = False
+    ) -> Technician | None:
+        stmt = _technicians().where(TechnicianRow.id == technician_id)
+        if for_update:
+            stmt = stmt.with_for_update(of=TechnicianRow)
+        row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
         return _technician_to_domain(row) if row else None
 
     async def list_technicians(
-        self, limit: int | None = None, after: Keyset | None = None
+        self, limit: int | None = None, after: Keyset | None = None, *, for_update: bool = False
     ) -> list[Technician]:
-        stmt = (
-            select(TechnicianRow)
-            .options(selectinload(TechnicianRow.jobs))
-            .order_by(TechnicianRow.created_at, TechnicianRow.id)
-        )
+        stmt = _technicians().order_by(TechnicianRow.created_at, TechnicianRow.id)
         if after is not None:
             stmt = stmt.where(tuple_(TechnicianRow.created_at, TechnicianRow.id) > after)
         if limit is not None:
             stmt = stmt.limit(limit)
-        rows = (await self._session.execute(stmt)).scalars().all()
+        if for_update:
+            stmt = stmt.with_for_update(of=TechnicianRow)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_technician_to_domain(row) for row in rows]
 
     async def update_technician(self, technician: Technician) -> None:
         row = await self._session.get(TechnicianRow, technician.id)
         if row is None:
             raise ValueError(f"technician {technician.id} not found")
-        row.name = technician.name
-        row.max_jobs = technician.max_jobs
-        row.skills = list(technician.skills)
-        await self._session.commit()
+        _write_technician(row, technician)
 
     async def add_job(self, job: Job) -> Job:
-        row = JobRow(
-            id=job.id,
-            title=job.title,
-            skill=job.skill,
-            status=job.status.value,
-            technician_id=job.technician_id,
-            created_at=job.created_at,
-        )
+        row = JobRow(id=job.id, created_at=job.created_at)
+        _write_job(row, job)
         self._session.add(row)
-        await self._session.commit()
+        await self._session.flush()
         return job
 
-    async def get_job(self, job_id: UUID) -> Job | None:
-        row = await self._session.get(JobRow, job_id)
+    async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None:
+        stmt = select(JobRow).where(JobRow.id == job_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
         return _job_to_domain(row) if row else None
 
     async def list_jobs(self, limit: int | None = None, after: Keyset | None = None) -> list[Job]:
@@ -148,27 +212,40 @@ class PostgresRepository:
             stmt = stmt.where(tuple_(JobRow.created_at, JobRow.id) > after)
         if limit is not None:
             stmt = stmt.limit(limit)
-        rows = (await self._session.execute(stmt)).scalars().all()
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_job_to_domain(row) for row in rows]
+
+    async def list_open_jobs(self) -> list[Job]:
+        stmt = select(JobRow).where(JobRow.status.in_(_OPEN))
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
     async def update_job(self, job: Job) -> None:
         row = await self._session.get(JobRow, job.id)
         if row is None:
             raise ValueError(f"job {job.id} not found")
+        kind: JobEventKind | None = None
         if row.status != job.status.value:
+            kind = JobEventKind.STATUS_CHANGED
+        elif (row.technician_id, row.scheduled_start) != (job.technician_id, job.scheduled_start):
+            kind = JobEventKind.RESCHEDULED
+        if kind is not None:
             # Same transaction as the update: the audit row and the change land together.
             self._session.add(
                 JobEventRow(
                     job_id=job.id,
+                    kind=kind.value,
                     from_status=row.status,
                     to_status=job.status.value,
                     technician_id=job.technician_id,
+                    scheduled_start=job.scheduled_start,
                     actor=self._actor,
+                    # Not the column default: now() is the transaction start, so every
+                    # event of one unit of work would share a timestamp and lose order.
+                    created_at=datetime.now(UTC),
                 )
             )
-        row.status = job.status.value
-        row.technician_id = job.technician_id
-        await self._session.commit()
+        _write_job(row, job)
 
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]:
         stmt = (
@@ -176,7 +253,7 @@ class PostgresRepository:
             .where(JobEventRow.job_id == job_id)
             .order_by(JobEventRow.created_at, JobEventRow.id)
         )
-        rows = (await self._session.execute(stmt)).scalars().all()
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_event_to_domain(row) for row in rows]
 
     async def add_dispatch_run(self, run: DispatchRun) -> DispatchRun:
@@ -188,12 +265,10 @@ class PostgresRepository:
             created_at=run.created_at,
         )
         self._session.add(row)
-        await self._session.commit()
+        await self._session.flush()
         return run
 
     async def get_dispatch_run(self, run_id: UUID) -> DispatchRun | None:
-        # populate_existing: the SSE stream polls this on one long-lived session, and
-        # the identity map would otherwise keep returning the first status it saw.
         row = await self._session.get(DispatchRunRow, run_id, populate_existing=True)
         return _dispatch_run_to_domain(row) if row else None
 
@@ -203,11 +278,14 @@ class PostgresRepository:
             raise ValueError(f"dispatch run {run.id} not found")
         row.status = run.status.value
         row.assignments = [
-            {"job_id": str(a.job_id), "technician_id": str(a.technician_id)}
+            {
+                "job_id": str(a.job_id),
+                "technician_id": str(a.technician_id),
+                "scheduled_start": a.scheduled_start.isoformat() if a.scheduled_start else "",
+            }
             for a in run.assignments
         ]
         row.error = run.error
-        await self._session.commit()
 
     async def list_stale_dispatch_runs(
         self, status: DispatchRunStatus, not_updated_since: datetime
@@ -215,7 +293,7 @@ class PostgresRepository:
         stmt = select(DispatchRunRow).where(
             DispatchRunRow.status == status.value, DispatchRunRow.updated_at < not_updated_since
         )
-        rows = (await self._session.execute(stmt)).scalars().all()
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_dispatch_run_to_domain(row) for row in rows]
 
     async def delete_finished_dispatch_runs(self, before: datetime) -> int:
@@ -224,5 +302,4 @@ class PostgresRepository:
                 DispatchRunRow.status.in_(_FINISHED), DispatchRunRow.updated_at < before
             )
         )
-        await self._session.commit()
         return cast(CursorResult[Any], result).rowcount

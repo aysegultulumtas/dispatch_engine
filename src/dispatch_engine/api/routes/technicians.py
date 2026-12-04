@@ -1,7 +1,5 @@
 from fastapi import APIRouter, Response, status
 
-from dispatch_engine.domain import Technician
-
 from ..deps import Repository
 from ..pagination import PageParams
 from ..schemas import TechnicianCreate, TechnicianRead
@@ -11,10 +9,8 @@ router = APIRouter(prefix="/technicians", tags=["technicians"])
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_technician(payload: TechnicianCreate, repo: Repository) -> TechnicianRead:
-    technician = Technician(
-        name=payload.name, max_jobs=payload.max_jobs, skills=frozenset(payload.skills)
-    )
-    await repo.add_technician(technician)
+    technician = await repo.add_technician(payload.to_domain())
+    await repo.commit()
     return TechnicianRead.from_domain(technician)
 
 

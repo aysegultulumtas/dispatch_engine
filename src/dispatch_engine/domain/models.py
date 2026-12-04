@@ -2,46 +2,148 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from .exceptions import CapacityExceeded, InvalidTransition, SkillMismatch
+from .exceptions import (
+    CapacityExceeded,
+    InvalidTransition,
+    SkillMismatch,
+    TechnicianUnavailable,
+)
+from .geo import GeoPoint
+from .scheduling import check_fit
+
+
+class Priority(StrEnum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    URGENT = "urgent"
+
+    @property
+    def rank(self) -> int:
+        return _PRIORITY_RANK[self]
+
+
+_PRIORITY_RANK = {Priority.LOW: 0, Priority.NORMAL: 1, Priority.HIGH: 2, Priority.URGENT: 3}
 
 
 class JobStatus(StrEnum):
     PENDING = "pending"
     ASSIGNED = "assigned"
+    EN_ROUTE = "en_route"
+    ON_SITE = "on_site"
     COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+# A technician is committed to these; they hold a slot and block time on the schedule.
+OPEN_STATUSES = frozenset({JobStatus.ASSIGNED, JobStatus.EN_ROUTE, JobStatus.ON_SITE})
+
+# Field progress and closing. Assigning, re-assigning and un-assigning carry a
+# technician and a time, so they are their own methods (assign_to / unassign).
+_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
+    JobStatus.PENDING: frozenset({JobStatus.CANCELLED}),
+    JobStatus.ASSIGNED: frozenset({JobStatus.EN_ROUTE, JobStatus.COMPLETED, JobStatus.CANCELLED}),
+    JobStatus.EN_ROUTE: frozenset({JobStatus.ON_SITE, JobStatus.COMPLETED, JobStatus.CANCELLED}),
+    JobStatus.ON_SITE: frozenset({JobStatus.COMPLETED, JobStatus.CANCELLED}),
+}
+
+
+@dataclass(frozen=True)
+class TimeWindow:
+    """When the technician may arrive (the customer's promised arrival window)."""
+
+    start: datetime
+    end: datetime
+
+    def __post_init__(self) -> None:
+        if self.start.tzinfo is None or self.end.tzinfo is None:
+            raise ValueError("time window bounds must be timezone-aware")
+        if self.end <= self.start:
+            raise ValueError("time window must end after it starts")
+
+    def contains(self, moment: datetime) -> bool:
+        return self.start <= moment <= self.end
 
 
 @dataclass
 class Job:
-    """A unit of field work. Lifecycle: pending -> assigned -> completed."""
+    """A unit of field work.
+
+    Lifecycle: pending -> assigned -> en_route -> on_site -> completed, with
+    cancelled reachable from any non-terminal state. An assigned job can be moved
+    to another technician or time, or sent back to pending, until the technician
+    sets off.
+    """
 
     title: str
     skill: str
     id: UUID = field(default_factory=uuid4)
+    priority: Priority = Priority.NORMAL
+    duration_min: int = 60
+    window: TimeWindow | None = None
+    location: GeoPoint | None = None
+    address: str | None = None
+    customer_name: str | None = None
+    customer_phone: str | None = None
+    notes: str | None = None
     status: JobStatus = JobStatus.PENDING
     technician_id: UUID | None = None
+    scheduled_start: datetime | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
-    def assign_to(self, technician_id: UUID) -> None:
-        if self.status is not JobStatus.PENDING:
+    def __post_init__(self) -> None:
+        if self.duration_min <= 0:
+            raise ValueError("duration must be positive")
+
+    @property
+    def duration(self) -> timedelta:
+        return timedelta(minutes=self.duration_min)
+
+    @property
+    def scheduled_end(self) -> datetime | None:
+        return None if self.scheduled_start is None else self.scheduled_start + self.duration
+
+    @property
+    def is_open(self) -> bool:
+        return self.status in OPEN_STATUSES
+
+    def assign_to(self, technician_id: UUID, start: datetime) -> None:
+        if self.status not in (JobStatus.PENDING, JobStatus.ASSIGNED):
             raise InvalidTransition(f"job {self.id} is {self.status}, cannot assign")
         self.technician_id = technician_id
+        self.scheduled_start = start
         self.status = JobStatus.ASSIGNED
 
-    def complete(self) -> None:
+    def unassign(self) -> None:
         if self.status is not JobStatus.ASSIGNED:
-            raise InvalidTransition(f"job {self.id} is {self.status}, cannot complete")
-        self.status = JobStatus.COMPLETED
+            raise InvalidTransition(f"job {self.id} is {self.status}, cannot unassign")
+        self.technician_id = None
+        self.scheduled_start = None
+        self.status = JobStatus.PENDING
+
+    def transition_to(self, target: JobStatus) -> None:
+        if target not in _TRANSITIONS.get(self.status, frozenset()):
+            raise InvalidTransition(f"job {self.id} is {self.status}, cannot move to {target}")
+        self.status = target
+
+    def complete(self) -> None:
+        self.transition_to(JobStatus.COMPLETED)
+
+
+class JobEventKind(StrEnum):
+    STATUS_CHANGED = "status_changed"
+    RESCHEDULED = "rescheduled"  # same status, new technician and/or start time
 
 
 @dataclass
 class JobEvent:
-    """Append-only audit record: one status transition of one job, and who did it
+    """Append-only audit record: one change to one job, and who made it
     ("api" for a request, "worker:<run_id>" for a batch run)."""
 
     job_id: UUID
@@ -49,20 +151,30 @@ class JobEvent:
     to_status: JobStatus
     technician_id: UUID | None
     actor: str
+    kind: JobEventKind = JobEventKind.STATUS_CHANGED
+    scheduled_start: datetime | None = None
     id: UUID = field(default_factory=uuid4)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass
 class Technician:
-    """A worker with a skill set and a hard cap on concurrent jobs."""
+    """A worker with skills, a daily shift, a home base and a cap on open jobs."""
 
     name: str
     max_jobs: int
     skills: frozenset[str]
     id: UUID = field(default_factory=uuid4)
+    home: GeoPoint | None = None
+    shift_start: time = time(8, 0)
+    shift_end: time = time(17, 0)
+    active: bool = True
     job_ids: list[UUID] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        if self.shift_end <= self.shift_start:
+            raise ValueError("shift must end after it starts (overnight shifts are not supported)")
 
     @property
     def load(self) -> int:
@@ -72,23 +184,40 @@ class Technician:
         return self.load < self.max_jobs
 
     def can_take(self, job: Job) -> bool:
-        return self.has_capacity() and job.skill in self.skills
+        """Skill, availability and a free slot — everything except the clock."""
+        return (
+            self.active
+            and job.skill in self.skills
+            and (job.id in self.job_ids or self.has_capacity())
+        )
 
-    def take(self, job: Job) -> None:
-        """Assign the job to this technician, or refuse loudly."""
+    def take(
+        self,
+        job: Job,
+        start: datetime,
+        booked: Sequence[Job],
+        not_before: datetime | None = None,
+    ) -> None:
+        """Assign (or move) the job to this technician at `start`, or refuse loudly.
+
+        `booked` is this technician's open jobs; the new start must fit around
+        them, drive time included (see scheduling.check_fit).
+        """
+        if not self.active:
+            raise TechnicianUnavailable(f"{self.name} is not active")
         if job.skill not in self.skills:
             raise SkillMismatch(f"{self.name} lacks skill '{job.skill}'")
-        if not self.has_capacity():
+        if job.id not in self.job_ids and not self.has_capacity():
             raise CapacityExceeded(f"{self.name} is at capacity ({self.max_jobs})")
-        job.assign_to(self.id)  # validates the job's own state first
-        self.job_ids.append(job.id)
+        check_fit(self, job, start, booked, not_before)
+        job.assign_to(self.id, start)  # validates the job's own state
+        if job.id not in self.job_ids:
+            self.job_ids.append(job.id)
 
     def release(self, job: Job) -> None:
-        """Mark the job completed and free the slot."""
-        if job.id not in self.job_ids:
-            raise InvalidTransition(f"job {job.id} is not held by {self.name}")
-        job.complete()
-        self.job_ids.remove(job.id)
+        """Free the slot once the job is no longer open for this technician."""
+        if job.id in self.job_ids:
+            self.job_ids.remove(job.id)
 
 
 class DispatchRunStatus(StrEnum):
@@ -100,10 +229,11 @@ class DispatchRunStatus(StrEnum):
 
 @dataclass
 class Assignment:
-    """One job handed to one technician, produced by a completed DispatchRun."""
+    """One job handed to one technician at a start time, produced by a DispatchRun."""
 
     job_id: UUID
     technician_id: UUID
+    scheduled_start: datetime | None = None  # None only on runs recorded before scheduling
 
 
 @dataclass

@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from dispatch_engine.domain import (
-    Assignment,
     DispatchRun,
     DispatchRunStatus,
     Job,
@@ -59,6 +58,7 @@ async def _seed() -> tuple[UUID, UUID, UUID]:
         )
         job = await repo.add_job(Job(title="Fix AC", skill="hvac"))
         run = await repo.add_dispatch_run(DispatchRun())
+        await repo.commit()
     await engine.dispose()
     return tech.id, job.id, run.id
 
@@ -71,10 +71,12 @@ async def _assert_and_drop(job_id: UUID, tech_id: UUID, run_id: UUID) -> None:
         run = await repo.get_dispatch_run(run_id)
         assert run is not None
         assert run.status is DispatchRunStatus.SUCCEEDED
-        assert run.assignments == [Assignment(job_id=job_id, technician_id=tech_id)]
+        assert [(a.job_id, a.technician_id) for a in run.assignments] == [(job_id, tech_id)]
         job = await repo.get_job(job_id)
         assert job is not None
         assert job.status is JobStatus.ASSIGNED
+        assert job.scheduled_start is not None
+        assert run.assignments[0].scheduled_start == job.scheduled_start
         events = await repo.list_job_events(job_id)
         assert [(e.from_status, e.to_status, e.actor) for e in events] == [
             (JobStatus.PENDING, JobStatus.ASSIGNED, f"worker:{run_id}")

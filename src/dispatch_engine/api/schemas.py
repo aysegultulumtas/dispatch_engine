@@ -1,27 +1,63 @@
 """Request/response contracts. Shape and type checks only; business rules live in domain/."""
 
-from datetime import datetime
-from typing import Annotated
+from datetime import datetime, time
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from dispatch_engine.domain import (
     DispatchRun,
     DispatchRunStatus,
+    GeoPoint,
     Job,
     JobEvent,
+    JobEventKind,
     JobStatus,
+    Priority,
     Technician,
+    TimeWindow,
 )
 
 NonEmptyStr = Annotated[str, Field(min_length=1, max_length=100)]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
+Longitude = Annotated[float, Field(ge=-180, le=180)]
+
+
+def _both_or_neither(a: object, b: object, what: str) -> None:
+    if (a is None) != (b is None):
+        raise ValueError(f"{what} must be given together")
 
 
 class TechnicianCreate(BaseModel):
     name: NonEmptyStr
     max_jobs: int = Field(ge=1, le=100)
     skills: list[NonEmptyStr] = Field(min_length=1)
+    home_lat: Latitude | None = None
+    home_lng: Longitude | None = None
+    shift_start: time = time(8, 0)
+    shift_end: time = time(17, 0)
+    active: bool = True
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        _both_or_neither(self.home_lat, self.home_lng, "home_lat and home_lng")
+        if self.shift_end <= self.shift_start:
+            raise ValueError("shift_end must be after shift_start")
+        return self
+
+    def to_domain(self) -> Technician:
+        return Technician(
+            name=self.name,
+            max_jobs=self.max_jobs,
+            skills=frozenset(self.skills),
+            home=GeoPoint(self.home_lat, self.home_lng)
+            if self.home_lat is not None and self.home_lng is not None
+            else None,
+            shift_start=self.shift_start,
+            shift_end=self.shift_end,
+            active=self.active,
+        )
 
 
 class TechnicianRead(BaseModel):
@@ -30,15 +66,67 @@ class TechnicianRead(BaseModel):
     max_jobs: int
     skills: list[str]
     load: int
+    home_lat: float | None
+    home_lng: float | None
+    shift_start: time
+    shift_end: time
+    active: bool
 
     @classmethod
     def from_domain(cls, t: Technician) -> "TechnicianRead":
-        return cls(id=t.id, name=t.name, max_jobs=t.max_jobs, skills=sorted(t.skills), load=t.load)
+        return cls(
+            id=t.id,
+            name=t.name,
+            max_jobs=t.max_jobs,
+            skills=sorted(t.skills),
+            load=t.load,
+            home_lat=t.home.lat if t.home else None,
+            home_lng=t.home.lng if t.home else None,
+            shift_start=t.shift_start,
+            shift_end=t.shift_end,
+            active=t.active,
+        )
 
 
 class JobCreate(BaseModel):
     title: Annotated[str, Field(min_length=1, max_length=200)]
     skill: NonEmptyStr
+    priority: Priority = Priority.NORMAL
+    duration_min: int = Field(default=60, ge=5, le=480)
+    window_start: AwareDatetime | None = None
+    window_end: AwareDatetime | None = None
+    lat: Latitude | None = None
+    lng: Longitude | None = None
+    address: Annotated[str, Field(max_length=200)] | None = None
+    customer_name: Annotated[str, Field(max_length=100)] | None = None
+    customer_phone: Annotated[str, Field(max_length=30)] | None = None
+    notes: Annotated[str, Field(max_length=1000)] | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        _both_or_neither(self.lat, self.lng, "lat and lng")
+        _both_or_neither(self.window_start, self.window_end, "window_start and window_end")
+        if self.window_start and self.window_end and self.window_end <= self.window_start:
+            raise ValueError("window_end must be after window_start")
+        return self
+
+    def to_domain(self) -> Job:
+        return Job(
+            title=self.title,
+            skill=self.skill,
+            priority=self.priority,
+            duration_min=self.duration_min,
+            window=TimeWindow(self.window_start, self.window_end)
+            if self.window_start and self.window_end
+            else None,
+            location=GeoPoint(self.lat, self.lng)
+            if self.lat is not None and self.lng is not None
+            else None,
+            address=self.address,
+            customer_name=self.customer_name,
+            customer_phone=self.customer_phone,
+            notes=self.notes,
+        )
 
 
 class JobRead(BaseModel):
@@ -47,20 +135,63 @@ class JobRead(BaseModel):
     skill: str
     status: JobStatus
     technician_id: UUID | None
+    priority: Priority
+    duration_min: int
+    window_start: datetime | None
+    window_end: datetime | None
+    lat: float | None
+    lng: float | None
+    address: str | None
+    customer_name: str | None
+    customer_phone: str | None
+    notes: str | None
+    scheduled_start: datetime | None
+    scheduled_end: datetime | None
+    created_at: datetime
 
     @classmethod
     def from_domain(cls, j: Job) -> "JobRead":
         return cls(
-            id=j.id, title=j.title, skill=j.skill, status=j.status, technician_id=j.technician_id
+            id=j.id,
+            title=j.title,
+            skill=j.skill,
+            status=j.status,
+            technician_id=j.technician_id,
+            priority=j.priority,
+            duration_min=j.duration_min,
+            window_start=j.window.start if j.window else None,
+            window_end=j.window.end if j.window else None,
+            lat=j.location.lat if j.location else None,
+            lng=j.location.lng if j.location else None,
+            address=j.address,
+            customer_name=j.customer_name,
+            customer_phone=j.customer_phone,
+            notes=j.notes,
+            scheduled_start=j.scheduled_start,
+            scheduled_end=j.scheduled_end,
+            created_at=j.created_at,
         )
+
+
+class AssignRequest(BaseModel):
+    """Assign a pending job, or move an assigned one to another technician or time."""
+
+    technician_id: UUID
+    scheduled_start: AwareDatetime
+
+
+class TransitionRequest(BaseModel):
+    to: Literal[JobStatus.EN_ROUTE, JobStatus.ON_SITE, JobStatus.COMPLETED, JobStatus.CANCELLED]
 
 
 class JobEventRead(BaseModel):
     id: UUID
     job_id: UUID
+    kind: JobEventKind
     from_status: JobStatus
     to_status: JobStatus
     technician_id: UUID | None
+    scheduled_start: datetime | None
     actor: str
     created_at: datetime
 
@@ -69,9 +200,11 @@ class JobEventRead(BaseModel):
         return cls(
             id=e.id,
             job_id=e.job_id,
+            kind=e.kind,
             from_status=e.from_status,
             to_status=e.to_status,
             technician_id=e.technician_id,
+            scheduled_start=e.scheduled_start,
             actor=e.actor,
             created_at=e.created_at,
         )
@@ -80,6 +213,7 @@ class JobEventRead(BaseModel):
 class AssignmentRead(BaseModel):
     job_id: UUID
     technician_id: UUID
+    scheduled_start: datetime | None
 
 
 class DispatchRunRead(BaseModel):
@@ -94,7 +228,11 @@ class DispatchRunRead(BaseModel):
             id=r.id,
             status=r.status,
             assignments=[
-                AssignmentRead(job_id=a.job_id, technician_id=a.technician_id)
+                AssignmentRead(
+                    job_id=a.job_id,
+                    technician_id=a.technician_id,
+                    scheduled_start=a.scheduled_start,
+                )
                 for a in r.assignments
             ],
             error=r.error,

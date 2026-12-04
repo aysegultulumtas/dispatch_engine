@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import ARRAY, DateTime, ForeignKey, String, func
+from sqlalchemy import (
+    ARRAY,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    Time,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -25,37 +34,68 @@ class TimestampedRow:
 
 class TechnicianRow(TimestampedRow, Base):
     __tablename__ = "technicians"
+    __table_args__ = (
+        CheckConstraint("(home_lat IS NULL) = (home_lng IS NULL)", name="home_lat_lng_together"),
+        CheckConstraint("shift_end > shift_start", name="shift_ends_after_start"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     name: Mapped[str] = mapped_column(String(100))
     max_jobs: Mapped[int]
     skills: Mapped[list[str]] = mapped_column(ARRAY(String))
+    home_lat: Mapped[float | None]
+    home_lng: Mapped[float | None]
+    shift_start: Mapped[time] = mapped_column(Time, server_default=text("'08:00'"))
+    shift_end: Mapped[time] = mapped_column(Time, server_default=text("'17:00'"))
+    active: Mapped[bool] = mapped_column(server_default=text("true"))
 
     jobs: Mapped[list[JobRow]] = relationship(back_populates="technician")
 
 
 class JobRow(TimestampedRow, Base):
     __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint("(lat IS NULL) = (lng IS NULL)", name="lat_lng_together"),
+        CheckConstraint(
+            "(window_start IS NULL) = (window_end IS NULL) "
+            "AND (window_start IS NULL OR window_end > window_start)",
+            name="window_is_valid",
+        ),
+        CheckConstraint("duration_min > 0", name="duration_positive"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     title: Mapped[str] = mapped_column(String(200))
     skill: Mapped[str] = mapped_column(String(100))
-    status: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    priority: Mapped[str] = mapped_column(String(10), server_default=text("'normal'"))
+    duration_min: Mapped[int] = mapped_column(server_default=text("60"))
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lat: Mapped[float | None]
+    lng: Mapped[float | None]
+    address: Mapped[str | None] = mapped_column(String(200))
+    customer_name: Mapped[str | None] = mapped_column(String(100))
+    customer_phone: Mapped[str | None] = mapped_column(String(30))
+    notes: Mapped[str | None] = mapped_column(String(1000))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
+    scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     technician: Mapped[TechnicianRow | None] = relationship(back_populates="jobs")
 
 
 class JobEventRow(Base):
-    """Append-only: written by PostgresRepository.update_job on a status change, never updated."""
+    """Append-only: written by PostgresRepository.update_job on a change, never updated."""
 
     __tablename__ = "job_events"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), server_default=text("'status_changed'"))
     from_status: Mapped[str] = mapped_column(String(20))
     to_status: Mapped[str] = mapped_column(String(20))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
+    scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     actor: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -65,8 +105,8 @@ class DispatchRunRow(TimestampedRow, Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     status: Mapped[str] = mapped_column(String(20))
-    # [{"job_id": "...", "technician_id": "..."}, ...] — UUIDs as strings, since
-    # asyncpg's JSON codec does not serialize UUID objects.
+    # [{"job_id": "...", "technician_id": "...", "scheduled_start": "<iso>"}, ...] —
+    # strings, since asyncpg's JSON codec serializes neither UUID nor datetime.
     assignments: Mapped[list[dict[str, str]]] = mapped_column(JSONB, default=list)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
 

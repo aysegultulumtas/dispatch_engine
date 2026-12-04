@@ -24,6 +24,7 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy>=0.65b0",
     "opentelemetry-instrumentation-redis>=0.65b0",
     "ortools>=9.15.6755",
+    "tzdata>=2026.4",
 ]
 
 [dependency-groups]

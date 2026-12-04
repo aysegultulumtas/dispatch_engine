@@ -1,21 +1,43 @@
-"""Business-rule violations. The API layer maps these to HTTP 409."""
+"""Business-rule violations. The API layer maps these to HTTP 409 with `code`."""
 
 
 class DomainError(Exception):
     """Base class for every rule the domain refuses to break."""
 
+    code = "rule_violation"
+
 
 class CapacityExceeded(DomainError):
-    """Technician already holds the maximum number of jobs."""
+    """Technician already holds the maximum number of open jobs."""
+
+    code = "capacity_exceeded"
 
 
 class SkillMismatch(DomainError):
     """Technician does not have the skill the job requires."""
 
+    code = "skill_mismatch"
+
+
+class TechnicianUnavailable(DomainError):
+    """Technician is deactivated and takes no new work."""
+
+    code = "technician_inactive"
+
+
+class ScheduleConflict(DomainError):
+    """The start time breaks the shift, the arrival window, or another booked job."""
+
+    code = "schedule_conflict"
+
 
 class InvalidTransition(DomainError):
     """Job status change is not allowed from the current state."""
 
+    code = "invalid_transition"
+
 
 class NoAvailableTechnician(DomainError):
     """No technician can take the job right now."""
+
+    code = "no_available_technician"

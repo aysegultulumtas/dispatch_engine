@@ -1,4 +1,9 @@
+from datetime import datetime, time, timedelta
+
+import pytest
 from fastapi.testclient import TestClient
+
+from dispatch_engine.domain import OPERATING_TZ
 
 
 def _technician(client: TestClient, name: str = "Ada", max_jobs: int = 1) -> dict:
@@ -56,3 +61,146 @@ def test_rule_violation_returns_409(client: TestClient) -> None:
 
 def test_unknown_job_returns_404(client: TestClient) -> None:
     assert client.get("/v1/jobs/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+def _tomorrow(hour: int, minute: int = 0) -> str:
+    day = datetime.now(OPERATING_TZ).date() + timedelta(days=1)
+    return datetime.combine(day, time(hour, minute), OPERATING_TZ).isoformat()
+
+
+def test_job_with_schedule_fields_round_trips(client: TestClient) -> None:
+    payload = {
+        "title": "Boiler service",
+        "skill": "hvac",
+        "priority": "urgent",
+        "duration_min": 45,
+        "window_start": _tomorrow(10),
+        "window_end": _tomorrow(12),
+        "lat": 40.99,
+        "lng": 29.03,
+        "address": "Moda Cd. 12, Kadıköy",
+        "customer_name": "Deniz K.",
+        "customer_phone": "+90 000 555 01 01",
+        "notes": "Ring twice",
+    }
+    body = client.post("/v1/jobs", json=payload).json()
+    assert {k: body[k] for k in ("priority", "duration_min", "lat", "address")} == {
+        "priority": "urgent",
+        "duration_min": 45,
+        "lat": 40.99,
+        "address": "Moda Cd. 12, Kadıköy",
+    }
+    assert body["status"] == "pending" and body["scheduled_start"] is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"lat": 41.0},  # lng missing
+        {"window_start": "2026-12-07T10:00:00+03:00"},  # end missing
+        {"window_start": "2026-12-07T12:00:00+03:00", "window_end": "2026-12-07T10:00:00+03:00"},
+        {"window_start": "2026-12-07T10:00:00", "window_end": "2026-12-07T12:00:00"},  # naive
+        {"priority": "asap"},
+        {"duration_min": 0},
+    ],
+)
+def test_inconsistent_job_payload_is_422(client: TestClient, extra: dict) -> None:
+    assert client.post("/v1/jobs", json={"title": "X", "skill": "hvac", **extra}).status_code == 422
+
+
+def test_quick_dispatch_books_the_earliest_slot(client: TestClient) -> None:
+    _technician(client)
+    job = client.post(
+        "/v1/jobs",
+        json={
+            "title": "AC",
+            "skill": "hvac",
+            "window_start": _tomorrow(13),
+            "window_end": _tomorrow(15),
+        },
+    ).json()
+    body = client.post(f"/v1/jobs/{job['id']}/dispatch").json()
+    assert datetime.fromisoformat(body["scheduled_start"]) == datetime.fromisoformat(_tomorrow(13))
+
+
+def test_manual_assign_move_and_unassign(client: TestClient) -> None:
+    tech = _technician(client, max_jobs=3)
+    first, second = _job(client), _job(client)
+    r = client.post(
+        f"/v1/jobs/{first['id']}/assign",
+        json={"technician_id": tech["id"], "scheduled_start": _tomorrow(9)},
+    )
+    assert r.status_code == 200 and r.json()["status"] == "assigned"
+
+    clash = client.post(
+        f"/v1/jobs/{second['id']}/assign",
+        json={"technician_id": tech["id"], "scheduled_start": _tomorrow(9, 30)},
+    )
+    assert clash.status_code == 409
+    assert clash.json()["code"] == "schedule_conflict"
+    assert "busy with 'Fix AC'" in clash.json()["detail"]
+
+    moved = client.post(
+        f"/v1/jobs/{first['id']}/assign",
+        json={"technician_id": tech["id"], "scheduled_start": _tomorrow(14)},
+    )
+    assert moved.json()["scheduled_end"] is not None
+    assert client.get(f"/v1/jobs/{first['id']}/events").json()[-1]["kind"] == "rescheduled"
+
+    back = client.post(f"/v1/jobs/{first['id']}/unassign").json()
+    assert (back["status"], back["technician_id"]) == ("pending", None)
+
+
+def test_assign_outside_shift_is_409_with_reason(client: TestClient) -> None:
+    tech, job = _technician(client), _job(client)
+    r = client.post(
+        f"/v1/jobs/{job['id']}/assign",
+        json={"technician_id": tech["id"], "scheduled_start": _tomorrow(20)},
+    )
+    assert r.status_code == 409
+    assert "shift is 08:00–17:00" in r.json()["detail"]
+
+
+def test_field_lifecycle_through_transitions(client: TestClient) -> None:
+    _technician(client)
+    job = _job(client)
+    client.post(f"/v1/jobs/{job['id']}/dispatch")
+    for status in ("en_route", "on_site", "completed"):
+        r = client.post(f"/v1/jobs/{job['id']}/transition", json={"to": status})
+        assert r.status_code == 200 and r.json()["status"] == status
+    again = client.post(f"/v1/jobs/{job['id']}/transition", json={"to": "cancelled"})
+    assert (again.status_code, again.json()["code"]) == (409, "invalid_transition")
+    assert (
+        client.post(f"/v1/jobs/{job['id']}/transition", json={"to": "pending"}).status_code == 422
+    )
+
+
+def test_technician_with_shift_and_home(client: TestClient) -> None:
+    body = client.post(
+        "/v1/technicians",
+        json={
+            "name": "Ada",
+            "max_jobs": 4,
+            "skills": ["hvac"],
+            "home_lat": 41.0,
+            "home_lng": 29.0,
+            "shift_start": "09:30",
+            "shift_end": "18:00",
+        },
+    ).json()
+    assert (body["shift_start"], body["shift_end"], body["active"]) == (
+        "09:30:00",
+        "18:00:00",
+        True,
+    )
+    bad = client.post(
+        "/v1/technicians",
+        json={
+            "name": "B",
+            "max_jobs": 1,
+            "skills": ["x"],
+            "shift_start": "18:00",
+            "shift_end": "09:00",
+        },
+    )
+    assert bad.status_code == 422

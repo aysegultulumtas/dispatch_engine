@@ -6,17 +6,30 @@ Runs against a dedicated "dispatch_test" database (created by
 docker/init-test-db.sql), never the dev "dispatch" DB — create_all/drop_all here
 must not touch data a developer is poking at through the running app."""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from dispatch_engine.api.app import create_app
-from dispatch_engine.domain import Job, JobStatus, Technician
+from dispatch_engine.api.deps import get_db_session
+from dispatch_engine.api.ratelimit import rate_limit
+from dispatch_engine.domain import (
+    OPERATING_TZ,
+    GeoPoint,
+    Job,
+    JobEventKind,
+    JobStatus,
+    Priority,
+    Technician,
+    TimeWindow,
+)
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -25,6 +38,11 @@ TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://dispatch:dispatch@localhost:5432/dispatch_test"
 )
 IN_CI = bool(os.environ.get("CI"))
+DAY = date(2026, 12, 7)
+
+
+def at(hour: int, minute: int = 0) -> datetime:
+    return datetime.combine(DAY, time(hour, minute), OPERATING_TZ)
 
 
 def _unreachable(reason: str) -> None:
@@ -74,11 +92,11 @@ async def test_one_to_many_job_assignment_persists(session: AsyncSession) -> Non
     job1 = await repo.add_job(Job(title="Musluk tamiri", skill="tesisat"))
     job2 = await repo.add_job(Job(title="Boru değişimi", skill="tesisat"))
 
-    tech.take(job1)
-    tech.take(job2)
+    tech.take(job1, at(9), [])
+    tech.take(job2, at(11), [job1])
     await repo.update_job(job1)
     await repo.update_job(job2)
-    await repo.update_technician(tech)
+    await repo.commit()
 
     reloaded = await repo.get_technician(tech.id)
 
@@ -93,11 +111,11 @@ async def test_completed_job_no_longer_counts_toward_load(session: AsyncSession)
     tech = await repo.add_technician(tech_in)
     job = await repo.add_job(Job(title="Duvar boyama", skill="boya"))
 
-    tech.take(job)
+    tech.take(job, at(9), [])
     await repo.update_job(job)
-    tech.release(job)
+    job.transition_to(JobStatus.COMPLETED)
     await repo.update_job(job)
-    await repo.update_technician(tech)
+    await repo.commit()
 
     reloaded = await repo.get_technician(tech.id)
     reloaded_job = await repo.get_job(job.id)
@@ -106,6 +124,54 @@ async def test_completed_job_no_longer_counts_toward_load(session: AsyncSession)
     assert reloaded.load == 0
     assert reloaded_job is not None
     assert reloaded_job.status == JobStatus.COMPLETED
+
+
+async def test_scheduling_fields_round_trip(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    tech = await repo.add_technician(
+        Technician(
+            name="Ada",
+            max_jobs=4,
+            skills=frozenset({"hvac"}),
+            home=GeoPoint(41.0, 29.0),
+            shift_start=time(9),
+            shift_end=time(18),
+        )
+    )
+    job = await repo.add_job(
+        Job(
+            title="Boiler service",
+            skill="hvac",
+            priority=Priority.URGENT,
+            duration_min=45,
+            window=TimeWindow(at(10), at(12)),
+            location=GeoPoint(41.01, 29.02),
+            address="Moda Cd. 12, Kadıköy",
+            customer_name="Deniz K.",
+            customer_phone="+90 000 555 01 01",
+            notes="Ring twice",
+        )
+    )
+    tech.take(job, at(10, 30), [])
+    await repo.update_job(job)
+    await repo.commit()
+
+    stored_tech = await repo.get_technician(tech.id)
+    stored = await repo.get_job(job.id)
+    assert stored_tech is not None and stored is not None
+    assert (stored_tech.home, stored_tech.shift_start, stored_tech.shift_end) == (
+        GeoPoint(41.0, 29.0),
+        time(9),
+        time(18),
+    )
+    assert stored.window == TimeWindow(at(10), at(12))
+    assert (stored.priority, stored.duration_min, stored.location) == (
+        Priority.URGENT,
+        45,
+        GeoPoint(41.01, 29.02),
+    )
+    assert (stored.scheduled_start, stored.technician_id) == (at(10, 30), tech.id)
+    assert [j.id for j in await repo.list_open_jobs()] == [job.id]
 
 
 async def test_list_returns_everything_added(session: AsyncSession) -> None:
@@ -161,19 +227,67 @@ async def test_keyset_pagination_orders_by_created_at_then_id(session: AsyncSess
     assert [j.id for j in rest] == expected[2:]  # the row-value comparison resumes past the cursor
 
 
-async def test_update_job_appends_an_event_only_on_status_change(session: AsyncSession) -> None:
+async def test_update_job_appends_an_event_per_status_or_schedule_change(
+    session: AsyncSession,
+) -> None:
     repo = PostgresRepository(session, actor="api")
     tech = await repo.add_technician(Technician(name="Ada", max_jobs=1, skills=frozenset({"x"})))
     job = await repo.add_job(Job(title="J", skill="x"))
 
-    await repo.update_job(job)  # no transition → no row
-    tech.take(job)
+    await repo.update_job(job)  # no change → no row
+    tech.take(job, at(9), [])
     await repo.update_job(job)
-    tech.release(job)
+    tech.take(job, at(11), [job])  # moved: same status, new time
     await repo.update_job(job)
+    job.transition_to(JobStatus.COMPLETED)
+    await repo.update_job(job)
+    await repo.commit()
 
     events = await repo.list_job_events(job.id)
-    assert [(e.from_status, e.to_status, e.technician_id, e.actor) for e in events] == [
-        (JobStatus.PENDING, JobStatus.ASSIGNED, tech.id, "api"),
-        (JobStatus.ASSIGNED, JobStatus.COMPLETED, tech.id, "api"),
+    assert [(e.kind, e.from_status, e.to_status, e.scheduled_start) for e in events] == [
+        (JobEventKind.STATUS_CHANGED, JobStatus.PENDING, JobStatus.ASSIGNED, at(9)),
+        (JobEventKind.RESCHEDULED, JobStatus.ASSIGNED, JobStatus.ASSIGNED, at(11)),
+        (JobEventKind.STATUS_CHANGED, JobStatus.ASSIGNED, JobStatus.COMPLETED, at(11)),
     ]
+    assert {e.actor for e in events} == {"api"}
+
+
+async def test_concurrent_assignments_cannot_double_book_a_technician(
+    session: AsyncSession,
+) -> None:
+    """Two dispatchers drop two jobs on the same technician's same hour at the
+    same moment. Without the row lock both requests would read an empty
+    schedule and both succeed; with it the second one sees the first and loses."""
+    repo = PostgresRepository(session, actor="test")
+    tech = await repo.add_technician(Technician(name="Ada", max_jobs=5, skills=frozenset({"x"})))
+    first = await repo.add_job(Job(title="First", skill="x"))
+    second = await repo.add_job(Job(title="Second", skill="x"))
+    await repo.commit()
+
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    tomorrow_nine = datetime.combine(
+        datetime.now(OPERATING_TZ).date() + timedelta(days=1), time(9), OPERATING_TZ
+    )
+    body = {"technician_id": str(tech.id), "scheduled_start": tomorrow_nine.isoformat()}
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        responses = await asyncio.gather(
+            client.post(f"/v1/jobs/{first.id}/assign", json=body),
+            client.post(f"/v1/jobs/{second.id}/assign", json=body),
+        )
+
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    loser = next(r for r in responses if r.status_code == 409)
+    assert loser.json()["code"] == "schedule_conflict"
+    open_jobs = await PostgresRepository(session, actor="test").list_open_jobs()
+    assert len(open_jobs) == 1

@@ -1,0 +1,196 @@
+"""Realistic, reproducible demo data: one working day in Istanbul.
+
+Eight technicians based around the city, forty jobs with arrival windows,
+priorities and durations, a handful already booked so the day does not start
+empty. Everything is fictional; phone numbers use a +90 000 prefix that cannot
+be dialled. Same seed and day, same data.
+"""
+
+import random
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dispatch_engine.domain import (
+    OPERATING_TZ,
+    DispatchEngine,
+    GeoPoint,
+    Job,
+    NoAvailableTechnician,
+    Priority,
+    Technician,
+    TimeWindow,
+)
+from dispatch_engine.infra.postgres import PostgresRepository
+
+SEED = 2026
+JOB_COUNT = 40
+PREBOOKED = 8
+
+
+@dataclass(frozen=True)
+class District:
+    name: str
+    lat: float
+    lng: float
+    streets: tuple[str, ...]
+
+
+DISTRICTS = (
+    District("Kadıköy", 40.9905, 29.0300, ("Moda Cd.", "Bahariye Cd.", "Söğütlüçeşme Cd.")),
+    District("Üsküdar", 41.0240, 29.0200, ("Hakimiyeti Milliye Cd.", "Selmanipak Cd.")),
+    District("Ataşehir", 40.9920, 29.1240, ("Atatürk Blv.", "Barbaros Mah. Sk.")),
+    District("Ümraniye", 41.0160, 29.1180, ("Alemdağ Cd.", "Şerifali Sk.")),
+    District("Maltepe", 40.9380, 29.1350, ("Bağdat Cd.", "Cevizli Sk.")),
+    District("Beşiktaş", 41.0440, 29.0060, ("Barbaros Blv.", "Ihlamurdere Cd.")),
+    District("Şişli", 41.0600, 28.9870, ("Halaskargazi Cd.", "Abide-i Hürriyet Cd.")),
+    District("Kağıthane", 41.0800, 28.9750, ("Cendere Cd.", "Hamidiye Sk.")),
+    District("Bakırköy", 40.9800, 28.8740, ("İstanbul Cd.", "Ebuzziya Cd.")),
+    District("Bahçelievler", 41.0010, 28.8610, ("Adnan Kahveci Blv.", "Bahçelievler Sk.")),
+    District("Fatih", 41.0190, 28.9400, ("Fevzi Paşa Cd.", "Kızılelma Cd.")),
+    District("Zeytinburnu", 40.9960, 28.9050, ("58. Bulvar", "Beştelsiz Sk.")),
+)
+
+TITLES = {
+    "hvac": (
+        "AC not cooling",
+        "Boiler annual service",
+        "Combi boiler losing pressure",
+        "Radiator not heating",
+        "Heat pump inspection",
+    ),
+    "electrical": (
+        "Breaker keeps tripping",
+        "Socket replacement",
+        "EV charger installation",
+        "Kitchen lighting fault",
+        "Fuse box inspection",
+    ),
+    "plumbing": (
+        "Leaking kitchen tap",
+        "Blocked bathroom drain",
+        "Water heater replacement",
+        "Toilet cistern repair",
+        "Low water pressure",
+    ),
+    "appliance": (
+        "Dishwasher not draining",
+        "Washing machine error code",
+        "Fridge not cooling",
+        "Oven not heating",
+        "Dryer making noise",
+    ),
+}
+
+FIRST_NAMES = ("Deniz", "Can", "Ece", "Burak", "Derya", "Kerem", "Naz", "Onur", "Pelin", "Tolga")
+LAST_NAMES = ("Aksoy", "Bulut", "Erdem", "Güneş", "Karaca", "Özkan", "Polat", "Tekin", "Uçar")
+
+# (name, skills, home district, shift start, shift end, max open jobs)
+CREW = (
+    ("Ahmet Yılmaz", ("hvac", "plumbing"), "Kadıköy", time(8), time(17), 6),
+    ("Elif Demir", ("electrical",), "Beşiktaş", time(9), time(18), 6),
+    ("Mehmet Kaya", ("hvac",), "Ümraniye", time(8), time(17), 7),
+    ("Zeynep Şahin", ("appliance", "electrical"), "Bakırköy", time(8), time(17), 6),
+    ("Mustafa Çelik", ("plumbing",), "Şişli", time(8), time(17), 6),
+    ("Ayşe Arslan", ("hvac", "appliance"), "Ataşehir", time(8, 30), time(17, 30), 6),
+    ("Emre Doğan", ("electrical", "plumbing"), "Bahçelievler", time(7, 30), time(16, 30), 6),
+    ("Selin Aydın", ("appliance",), "Üsküdar", time(10), time(19), 5),
+)
+
+PRIORITY_MIX = (
+    [Priority.URGENT] * 3 + [Priority.HIGH] * 8 + [Priority.NORMAL] * 22 + [Priority.LOW] * 7
+)
+
+
+def _near(rng: random.Random, district: District) -> GeoPoint:
+    # ~±250 m around a point chosen inland, so pins stay on land.
+    return GeoPoint(
+        round(district.lat + rng.uniform(-0.0025, 0.0025), 5),
+        round(district.lng + rng.uniform(-0.0025, 0.0025), 5),
+    )
+
+
+def _at(day: date, hour: int, minute: int = 0) -> datetime:
+    return datetime.combine(day, time(hour, minute), OPERATING_TZ)
+
+
+def build_demo(day: date, seed: int = SEED) -> tuple[list[Technician], list[Job]]:
+    """The demo crew and the day's jobs, all pending; deterministic per (day, seed)."""
+    rng = random.Random(seed)
+    by_name = {d.name: d for d in DISTRICTS}
+    technicians = [
+        Technician(
+            name=name,
+            max_jobs=max_jobs,
+            skills=frozenset(skills),
+            home=_near(rng, by_name[home]),
+            shift_start=start,
+            shift_end=end,
+        )
+        for name, skills, home, start, end, max_jobs in CREW
+    ]
+
+    priorities = PRIORITY_MIX.copy()
+    rng.shuffle(priorities)
+    jobs = []
+    for i in range(JOB_COUNT):
+        skill = rng.choice(tuple(TITLES))
+        district = rng.choice(DISTRICTS)
+        if rng.random() < 0.2:
+            window = TimeWindow(_at(day, 8), _at(day, 17))  # "any time today"
+        else:
+            opens = rng.randint(8, 15)
+            window = TimeWindow(_at(day, opens), _at(day, min(opens + rng.choice((2, 3)), 17)))
+        jobs.append(
+            Job(
+                title=rng.choice(TITLES[skill]),
+                skill=skill,
+                priority=priorities[i],
+                duration_min=rng.choice((30, 45, 60, 60, 90, 120)),
+                window=window,
+                location=_near(rng, district),
+                address=f"{rng.choice(district.streets)} No:{rng.randint(1, 180)}, "
+                f"{district.name}, İstanbul",
+                customer_name=f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}",
+                customer_phone=f"+90 000 {rng.randint(500, 599)} {rng.randint(10, 99)} "
+                f"{rng.randint(10, 99)}",
+                notes=rng.choice((None, None, "Call 15 min before arrival", "Gate code 4512")),
+            )
+        )
+    return technicians, jobs
+
+
+async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
+    """Wipe every table and load the demo day. Returns (technicians, jobs)."""
+    await session.execute(
+        text("TRUNCATE job_events, jobs, technicians, dispatch_runs, idempotency_keys")
+    )
+    repo = PostgresRepository(session, actor="demo")
+    technicians, jobs = build_demo(day)
+    for technician in technicians:
+        await repo.add_technician(technician)
+    for job in jobs:
+        await repo.add_job(job)
+
+    # Book a few by hand-style greedy dispatch so the day does not open empty.
+    engine = DispatchEngine()
+    booked: dict[UUID, list[Job]] = {t.id: [] for t in technicians}
+    for job in jobs[:PREBOOKED]:
+        try:
+            chosen = engine.dispatch(job, technicians, booked, not_before=_at(day, 6))
+        except NoAvailableTechnician:
+            continue
+        booked[chosen.id].append(job)
+        await repo.update_job(job)
+
+    await repo.commit()
+    return len(technicians), len(jobs)
+
+
+def default_day(now: datetime) -> date:
+    """Today until early afternoon, then tomorrow: the demo day always has work ahead."""
+    local = now.astimezone(OPERATING_TZ)
+    return local.date() if local.hour < 13 else local.date() + timedelta(days=1)

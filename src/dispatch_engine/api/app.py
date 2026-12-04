@@ -76,7 +76,8 @@ def create_app() -> FastAPI:
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
         # Rule violations conflict with current state (409); client typos are 422.
-        return JSONResponse(status_code=409, content={"detail": str(exc)})
+        # `code` is stable and machine-readable; `detail` is for people.
+        return JSONResponse(status_code=409, content={"detail": str(exc), "code": exc.code})
 
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
