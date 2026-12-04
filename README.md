@@ -81,6 +81,9 @@ the root so probes never depend on an API version.
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs/{id}`        | poll for `queued\|running\|succeeded\|failed`   |
 | GET    | `/v1/dispatch-runs/{id}/events` | Server-Sent Events, closes on a terminal status |
+| GET    | `/v1/events/stream`             | live change feed (SSE), see below               |
+| POST   | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/auth/me` | session sign-in |
+| GET    | `/v1/me/jobs`                   | the signed-in technician's day                  |
 | GET    | `/health`                       | liveness, no dependencies checked               |
 | GET    | `/ready`                        | readiness, pings Postgres + Redis               |
 
@@ -151,6 +154,20 @@ of `GET /v1/dispatch-runs/{id}` keeps working.
 ```sh
 curl -N -H "X-API-Key: dev-local-key" http://localhost:8000/v1/dispatch-runs/<id>/events
 ```
+
+### Live change feed (SSE)
+
+`GET /v1/events/stream` is one `text/event-stream` per signed-in screen. Every
+job change is already an append-only row in `job_events` with a global `seq`;
+the stream tails it and sends each as `id: <seq>` / `event: job`, so a browser
+that reconnects (EventSource does on its own) resumes exactly where it left off
+via `Last-Event-ID`. A client that has to open a new stream passes
+`?after=<seq>` instead. Dispatchers get every change; a technician gets changes
+to jobs that are, or just were, theirs. A quiet stream sends `event: ping`
+every 15 s, a named event rather than a comment so page script can notice a
+connection a proxy left hanging. The feed polls Postgres once a second and
+gives its pooled connection back between polls; the UI falls back to polling
+the lists while the stream is down.
 
 ### Rate limiting
 

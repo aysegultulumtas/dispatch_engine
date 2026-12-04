@@ -21,7 +21,7 @@ from dispatch_engine.observability import RequestIdMiddleware, configure_logging
 
 from .idempotency import IdempotencyMiddleware
 from .ratelimit import rate_limit
-from .routes import auth, dispatch_runs, jobs, me, technicians
+from .routes import auth, dispatch_runs, events, jobs, me, technicians
 from .security import TRUSTED_ORIGINS, expected_api_key
 
 # Sign-in attempts per client address: a burst of 10, then one more a minute.
@@ -79,6 +79,7 @@ def create_app() -> FastAPI:
     data.include_router(jobs.router)
     data.include_router(dispatch_runs.router)
     data.include_router(me.router)
+    data.include_router(events.router)
     v1.include_router(data)
     app.include_router(v1)
 

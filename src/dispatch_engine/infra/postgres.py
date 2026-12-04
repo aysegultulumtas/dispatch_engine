@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, Select, delete, select, tuple_
+from sqlalchemy import CursorResult, Select, delete, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -134,8 +134,10 @@ def _job_event_to_domain(row: JobEventRow) -> JobEvent:
         from_status=JobStatus(row.from_status),
         to_status=JobStatus(row.to_status),
         technician_id=row.technician_id,
+        from_technician_id=row.from_technician_id,
         scheduled_start=row.scheduled_start,
         actor=row.actor,
+        seq=row.seq,
         created_at=row.created_at,
     )
 
@@ -243,6 +245,7 @@ class PostgresRepository:
                     from_status=row.status,
                     to_status=job.status.value,
                     technician_id=job.technician_id,
+                    from_technician_id=row.technician_id,
                     scheduled_start=job.scheduled_start,
                     actor=self._actor,
                     # Not the column default: now() is the transaction start, so every
@@ -260,6 +263,24 @@ class PostgresRepository:
         )
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_event_to_domain(row) for row in rows]
+
+    async def list_job_events_after(
+        self, seq: int, limit: int, technician_id: UUID | None = None
+    ) -> list[JobEvent]:
+        stmt = select(JobEventRow).where(JobEventRow.seq > seq).order_by(JobEventRow.seq)
+        if technician_id is not None:
+            stmt = stmt.where(
+                or_(
+                    JobEventRow.technician_id == technician_id,
+                    JobEventRow.from_technician_id == technician_id,
+                )
+            )
+        rows = (await self._session.execute(stmt.limit(limit))).scalars().all()
+        return [_job_event_to_domain(row) for row in rows]
+
+    async def latest_job_event_seq(self) -> int:
+        latest = (await self._session.execute(select(func.max(JobEventRow.seq)))).scalar()
+        return int(latest or 0)
 
     async def add_dispatch_run(self, run: DispatchRun) -> DispatchRun:
         row = DispatchRunRow(

@@ -187,11 +187,13 @@ class TransitionRequest(BaseModel):
 
 class JobEventRead(BaseModel):
     id: UUID
+    seq: int
     job_id: UUID
     kind: JobEventKind
     from_status: JobStatus
     to_status: JobStatus
     technician_id: UUID | None
+    from_technician_id: UUID | None
     scheduled_start: datetime | None
     actor: str
     created_at: datetime
@@ -200,11 +202,13 @@ class JobEventRead(BaseModel):
     def from_domain(cls, e: JobEvent) -> "JobEventRead":
         return cls(
             id=e.id,
+            seq=e.seq,
             job_id=e.job_id,
             kind=e.kind,
             from_status=e.from_status,
             to_status=e.to_status,
             technician_id=e.technician_id,
+            from_technician_id=e.from_technician_id,
             scheduled_start=e.scheduled_start,
             actor=e.actor,
             created_at=e.created_at,

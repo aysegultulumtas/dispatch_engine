@@ -51,6 +51,7 @@ async def stream_dispatch_run(run_id: UUID, repo: Repository) -> StreamingRespon
     closes after a terminal status. Same JSON as GET /dispatch-runs/{id}, which
     stays available for plain polling."""
     run = await _run_or_404(repo, run_id)
+    await repo.commit()
     return StreamingResponse(
         _events(repo, run), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
     )
@@ -67,6 +68,7 @@ async def _events(repo: RepositoryProtocol, run: DispatchRun) -> AsyncIterator[s
             last = run.status
         if run.status in _TERMINAL or anyio.current_time() >= deadline:
             return
+        await repo.commit()  # don't pin a pooled connection while the stream waits
         await anyio.sleep(EVENT_POLL_INTERVAL)
         current = await repo.get_dispatch_run(run.id)
         if current is None:  # swept away mid-stream; nothing more will happen

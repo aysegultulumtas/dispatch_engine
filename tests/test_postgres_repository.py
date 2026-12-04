@@ -309,3 +309,28 @@ async def test_account_store_sessions_expire_and_close(session: AsyncSession) ->
     assert await store.purge_expired_sessions(datetime.now(UTC)) == 0
     assert await store.purge_expired_sessions(datetime.now(UTC) + timedelta(days=1)) == 1
     assert await store.account_for(token) is None
+
+
+async def test_change_feed_orders_by_seq_and_scopes_to_a_technician(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="api")
+    ada = await repo.add_technician(Technician(name="Ada", max_jobs=3, skills=frozenset({"x"})))
+    bob = await repo.add_technician(Technician(name="Bob", max_jobs=3, skills=frozenset({"x"})))
+    job = await repo.add_job(Job(title="J", skill="x"))
+    other = await repo.add_job(Job(title="K", skill="x"))
+    ada.take(job, at(9), [])
+    await repo.update_job(job)
+    bob.take(other, at(9), [])
+    await repo.update_job(other)
+    bob.take(job, at(13), [other])  # moved from Ada to Bob in the same unit of work
+    await repo.update_job(job)
+    await repo.commit()
+
+    everything = await repo.list_job_events_after(0, 10)
+    assert [e.seq for e in everything] == sorted(e.seq for e in everything)
+    assert await repo.latest_job_event_seq() == everything[-1].seq
+    adas = await repo.list_job_events_after(0, 10, technician_id=ada.id)
+    assert [(e.job_id, e.from_technician_id, e.technician_id) for e in adas] == [
+        (job.id, None, ada.id),
+        (job.id, ada.id, bob.id),
+    ]
+    assert await repo.list_job_events_after(everything[-1].seq, 10) == []

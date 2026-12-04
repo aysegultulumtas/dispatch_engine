@@ -106,14 +106,29 @@ class InMemoryRepository:
                     from_status=previous_status,
                     to_status=job.status,
                     technician_id=job.technician_id,
+                    from_technician_id=previous_tech,
                     scheduled_start=job.scheduled_start,
                     actor=self._actor,
+                    seq=len(self._job_events) + 1,
                 )
             )
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
 
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]:
         return [e for e in self._job_events if e.job_id == job_id]
+
+    async def list_job_events_after(
+        self, seq: int, limit: int, technician_id: UUID | None = None
+    ) -> list[JobEvent]:
+        return [
+            e
+            for e in self._job_events
+            if e.seq > seq
+            and (technician_id is None or technician_id in (e.technician_id, e.from_technician_id))
+        ][:limit]
+
+    async def latest_job_event_seq(self) -> int:
+        return len(self._job_events)
 
     async def add_dispatch_run(self, run: DispatchRun) -> DispatchRun:
         self._dispatch_runs[run.id] = run

@@ -8,9 +8,11 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     ARRAY,
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Identity,
     String,
     Time,
     func,
@@ -85,16 +87,21 @@ class JobRow(TimestampedRow, Base):
 
 
 class JobEventRow(Base):
-    """Append-only: written by PostgresRepository.update_job on a change, never updated."""
+    """Append-only: written by PostgresRepository.update_job on a change, never updated.
+    `seq` totally orders every change ever made: it is the live feed's cursor."""
 
     __tablename__ = "job_events"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), unique=True)
     job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), index=True)
     kind: Mapped[str] = mapped_column(String(20), server_default=text("'status_changed'"))
     from_status: Mapped[str] = mapped_column(String(20))
     to_status: Mapped[str] = mapped_column(String(20))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
+    from_technician_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("technicians.id"), nullable=True
+    )
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     actor: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

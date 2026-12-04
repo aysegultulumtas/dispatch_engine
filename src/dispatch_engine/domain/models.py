@@ -153,6 +153,8 @@ class JobEvent:
     actor: str
     kind: JobEventKind = JobEventKind.STATUS_CHANGED
     scheduled_start: datetime | None = None
+    from_technician_id: UUID | None = None  # who held it before, for moves and unassigns
+    seq: int = 0  # position in the global change feed, assigned when stored
     id: UUID = field(default_factory=uuid4)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
