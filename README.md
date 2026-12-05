@@ -78,6 +78,7 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/unassign`        | back to the queue, until the technician sets off |
 | POST   | `/v1/jobs/{id}/transition`      | `{to: en_route\|on_site\|completed\|cancelled}` |
 | POST   | `/v1/jobs/{id}/complete`        | same as transition to `completed`               |
+| POST   | `/v1/jobs/{id}/notes`           | `{text}`; a note on the job's record, by its technician or a dispatcher |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs/{id}`        | poll for `queued\|running\|succeeded\|failed`   |
 | GET    | `/v1/dispatch-runs/{id}/events` | Server-Sent Events, closes on a terminal status |
@@ -184,7 +185,7 @@ API with it.
 
 Every job status change (`pending→assigned`, `assigned→completed`) is appended
 to `job_events` with the actor that caused it: `api` for a request,
-`worker:<run_id>` for a batch run. `GET /v1/jobs/{id}/events` returns them
+`worker:<run_id>` for a batch run, or the signed-in person's email (`api-key` for the machine key). `GET /v1/jobs/{id}/events` returns them
 oldest first. Rows are never updated or deleted. There is no DELETE endpoint,
 so there is no soft-delete either.
 

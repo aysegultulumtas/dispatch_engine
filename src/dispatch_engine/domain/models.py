@@ -139,6 +139,7 @@ class Job:
 class JobEventKind(StrEnum):
     STATUS_CHANGED = "status_changed"
     RESCHEDULED = "rescheduled"  # same status, new technician and/or start time
+    NOTE_ADDED = "note_added"  # a remark from the field or the office; status unchanged
 
 
 @dataclass
@@ -154,6 +155,7 @@ class JobEvent:
     kind: JobEventKind = JobEventKind.STATUS_CHANGED
     scheduled_start: datetime | None = None
     from_technician_id: UUID | None = None  # who held it before, for moves and unassigns
+    note: str | None = None  # the text of a NOTE_ADDED event
     seq: int = 0  # position in the global change feed, assigned when stored
     id: UUID = field(default_factory=uuid4)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))

@@ -182,3 +182,15 @@ def test_sign_out_ends_the_session(signed_in_as) -> None:  # type: ignore[no-unt
 def test_api_key_is_a_full_access_machine_caller(client: TestClient) -> None:
     me = client.get("/v1/auth/me").json()
     assert (me["role"], me["name"], me["id"]) == ("admin", "API key", None)
+
+
+def test_technician_adds_a_note_to_their_own_job(signed_in_as, crew: dict[str, str]) -> None:  # type: ignore[no-untyped-def]
+    c = signed_in_as("ada")
+    r = c.post(f"/v1/jobs/{crew['ada_job']}/notes", json={"text": "  Needs a 15 mm valve  "})
+    assert r.status_code == 201
+    assert (r.json()["kind"], r.json()["note"]) == ("note_added", "Needs a 15 mm valve")
+    events = c.get(f"/v1/jobs/{crew['ada_job']}/events").json()
+    assert events[-1]["note"] == "Needs a 15 mm valve"
+    assert c.post(f"/v1/jobs/{crew['bob_job']}/notes", json={"text": "x"}).status_code == 404
+    assert c.post(f"/v1/jobs/{crew['ada_job']}/notes", json={"text": "   "}).status_code == 422
+    assert c.post(f"/v1/jobs/{crew['ada_job']}/notes", json={"text": "x" * 1001}).status_code == 422

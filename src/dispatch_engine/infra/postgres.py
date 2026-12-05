@@ -136,6 +136,7 @@ def _job_event_to_domain(row: JobEventRow) -> JobEvent:
         technician_id=row.technician_id,
         from_technician_id=row.from_technician_id,
         scheduled_start=row.scheduled_start,
+        note=row.note,
         actor=row.actor,
         seq=row.seq,
         created_at=row.created_at,
@@ -268,13 +269,26 @@ class PostgresRepository:
         _write_job(row, job)
 
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]:
-        stmt = (
-            select(JobEventRow)
-            .where(JobEventRow.job_id == job_id)
-            .order_by(JobEventRow.created_at, JobEventRow.id)
-        )
+        stmt = select(JobEventRow).where(JobEventRow.job_id == job_id).order_by(JobEventRow.seq)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_event_to_domain(row) for row in rows]
+
+    async def add_note(self, job: Job, text: str) -> JobEvent:
+        row = JobEventRow(
+            job_id=job.id,
+            kind=JobEventKind.NOTE_ADDED.value,
+            from_status=job.status.value,
+            to_status=job.status.value,
+            technician_id=job.technician_id,
+            from_technician_id=job.technician_id,
+            scheduled_start=job.scheduled_start,
+            note=text,
+            actor=self._actor,
+            created_at=datetime.now(UTC),
+        )
+        self._session.add(row)
+        await self._session.flush()  # assigns the seq
+        return _job_event_to_domain(row)
 
     async def list_job_events_after(
         self, seq: int, limit: int, technician_id: UUID | None = None

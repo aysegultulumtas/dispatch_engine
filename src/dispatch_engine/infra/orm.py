@@ -103,6 +103,7 @@ class JobEventRow(Base):
         ForeignKey("technicians.id"), nullable=True
     )
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(String(1000))
     actor: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

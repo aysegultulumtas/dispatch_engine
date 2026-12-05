@@ -14,14 +14,20 @@ from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.infra.queue import dispatch_queue
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
+from .security import CurrentPrincipal
+
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
     async with async_session_maker() as session:
         yield session
 
 
-def get_repository(session: Annotated[AsyncSession, Depends(get_db_session)]) -> RepositoryProtocol:
-    return PostgresRepository(session, actor="api")
+def get_repository(
+    session: Annotated[AsyncSession, Depends(get_db_session)], principal: CurrentPrincipal
+) -> RepositoryProtocol:
+    # The audit trail names whoever made the change: a person's email, or the API key.
+    actor = principal.account.email if principal.account else "api-key"
+    return PostgresRepository(session, actor=actor)
 
 
 def get_engine(request: Request) -> DispatchEngine:

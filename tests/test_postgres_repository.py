@@ -361,3 +361,41 @@ async def test_day_filter_matches_local_midnights(session: AsyncSession) -> None
 
     listed = await repo.list_jobs(day=day_bounds(DAY))
     assert {j.title for j in listed} == {pending.title, late.title}
+
+
+async def test_audit_names_the_caller_and_keeps_notes(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    tech = await repo.add_technician(Technician(name="Ada", max_jobs=3, skills=frozenset({"x"})))
+    job = await repo.add_job(Job(title="J", skill="x"))
+    await repo.commit()
+
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    tomorrow_nine = datetime.combine(
+        datetime.now(OPERATING_TZ).date() + timedelta(days=1), time(9), OPERATING_TZ
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-API-Key": "test-key"},
+    ) as client:
+        await client.post(
+            f"/v1/jobs/{job.id}/assign",
+            json={"technician_id": str(tech.id), "scheduled_start": tomorrow_nine.isoformat()},
+        )
+        note = await client.post(f"/v1/jobs/{job.id}/notes", json={"text": "gate code 4512"})
+        assert note.status_code == 201
+
+    events = await PostgresRepository(session, actor="test").list_job_events(job.id)
+    assert [(e.kind, e.actor, e.note) for e in events] == [
+        (JobEventKind.STATUS_CHANGED, "api-key", None),
+        (JobEventKind.NOTE_ADDED, "api-key", "gate code 4512"),
+    ]
+    assert events[0].seq < events[1].seq

@@ -127,6 +127,22 @@ class InMemoryRepository:
             )
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
 
+    async def add_note(self, job: Job, text: str) -> JobEvent:
+        event = JobEvent(
+            job_id=job.id,
+            kind=JobEventKind.NOTE_ADDED,
+            from_status=job.status,
+            to_status=job.status,
+            technician_id=job.technician_id,
+            from_technician_id=job.technician_id,
+            scheduled_start=job.scheduled_start,
+            note=text,
+            actor=self._actor,
+            seq=len(self._job_events) + 1,
+        )
+        self._job_events.append(event)
+        return event
+
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]:
         return [e for e in self._job_events if e.job_id == job_id]
 

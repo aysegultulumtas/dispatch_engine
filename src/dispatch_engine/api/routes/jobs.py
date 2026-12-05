@@ -17,7 +17,14 @@ from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
 from ..deps import Engine, Repository
 from ..pagination import PageParams
-from ..schemas import AssignRequest, JobCreate, JobEventRead, JobRead, TransitionRequest
+from ..schemas import (
+    AssignRequest,
+    JobCreate,
+    JobEventRead,
+    JobRead,
+    NoteCreate,
+    TransitionRequest,
+)
 from ..security import CurrentPrincipal, Principal, require_staff
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -77,6 +84,18 @@ async def list_job_events(
     """Audit trail: every status or schedule change of this job, oldest first, with its actor."""
     await _job_or_404(repo, job_id, principal)
     return [JobEventRead.from_domain(e) for e in await repo.list_job_events(job_id)]
+
+
+@router.post("/{job_id}/notes", status_code=status.HTTP_201_CREATED)
+async def add_note(
+    job_id: UUID, payload: NoteCreate, repo: Repository, principal: CurrentPrincipal
+) -> JobEventRead:
+    """A remark on the job's record (parts needed, customer absent...), by its
+    technician or a dispatcher; it shows in the audit trail and the live feed."""
+    job = await _job_or_404(repo, job_id, principal)
+    event = await repo.add_note(job, payload.text)
+    await repo.commit()
+    return JobEventRead.from_domain(event)
 
 
 @router.post("/{job_id}/dispatch", dependencies=staff_only)

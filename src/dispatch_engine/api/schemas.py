@@ -181,6 +181,17 @@ class AssignRequest(BaseModel):
     scheduled_start: AwareDatetime
 
 
+class NoteCreate(BaseModel):
+    text: Annotated[str, Field(min_length=1, max_length=1000)]
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> Self:
+        self.text = self.text.strip()
+        if not self.text:
+            raise ValueError("a note needs some text")
+        return self
+
+
 class TransitionRequest(BaseModel):
     to: Literal[JobStatus.EN_ROUTE, JobStatus.ON_SITE, JobStatus.COMPLETED, JobStatus.CANCELLED]
 
@@ -195,6 +206,7 @@ class JobEventRead(BaseModel):
     technician_id: UUID | None
     from_technician_id: UUID | None
     scheduled_start: datetime | None
+    note: str | None
     actor: str
     created_at: datetime
 
@@ -210,6 +222,7 @@ class JobEventRead(BaseModel):
             technician_id=e.technician_id,
             from_technician_id=e.from_technician_id,
             scheduled_start=e.scheduled_start,
+            note=e.note,
             actor=e.actor,
             created_at=e.created_at,
         )
