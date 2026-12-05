@@ -202,3 +202,9 @@ def test_a_completed_job_stays_on_the_technicians_list(signed_in_as, crew: dict[
         c.post(f"/v1/jobs/{crew['ada_job']}/transition", json={"to": status})
     listed = c.get("/v1/me/jobs").json()
     assert [(j["id"], j["status"]) for j in listed] == [(crew["ada_job"], "completed")]
+
+
+def test_only_admins_may_reset_the_demo(signed_in_as) -> None:  # type: ignore[no-untyped-def]
+    for who in ("dispatcher", "ada"):
+        r = signed_in_as(who).post("/v1/admin/demo/reset")
+        assert (r.status_code, r.json()["detail"]) == (403, "admin access only")

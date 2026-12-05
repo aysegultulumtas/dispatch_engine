@@ -110,6 +110,12 @@ def require_staff(principal: CurrentPrincipal) -> Principal:
     return principal
 
 
+def require_admin(principal: CurrentPrincipal) -> Principal:
+    if principal.role is not Role.ADMIN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin access only")
+    return principal
+
+
 def require_same_origin(request: Request) -> None:
     """For endpoints that touch the session cookie without needing one (sign in/out):
     a page on another site must not be able to sign a visitor in or out."""

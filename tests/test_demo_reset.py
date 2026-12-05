@@ -1,0 +1,110 @@
+"""Resetting the demo: only on a demo database, and once a day after 04:00.
+
+The database parts run against the disposable dispatch_test database (docker
+compose up -d postgres), same skip/CI policy as test_postgres_repository.py.
+"""
+
+import os
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from httpx2 import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from dispatch_engine.api.app import create_app
+from dispatch_engine.api.deps import get_db_session
+from dispatch_engine.api.ratelimit import rate_limit
+from dispatch_engine.demo.seed import demo_loaded_at, reset_demo
+from dispatch_engine.domain import OPERATING_TZ
+from dispatch_engine.infra.db import Base
+from dispatch_engine.infra.postgres import PostgresRepository
+from dispatch_engine.worker.demo_reset import reset_due, reset_if_due
+
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://dispatch:dispatch@localhost:5432/dispatch_test"
+)
+IN_CI = bool(os.environ.get("CI"))
+
+
+def local(day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=OPERATING_TZ)
+
+
+@pytest.mark.parametrize(
+    ("loaded_at", "now", "due"),
+    [
+        (local(6, 14), local(7, 3, 59), False),  # loaded after yesterday's 04:00
+        (local(6, 14), local(7, 4), True),
+        (local(7, 4, 5), local(7, 23), False),  # already reset today
+        (local(5, 14), local(7, 2), True),  # worker was down at yesterday's 04:00
+        (local(7, 4, 5).astimezone(UTC), local(8, 1).astimezone(UTC), False),  # any zone
+    ],
+)
+def test_reset_is_due_once_after_each_four_am(
+    loaded_at: datetime, now: datetime, due: bool
+) -> None:
+    assert reset_due(now, loaded_at) is due
+
+
+@pytest.fixture
+async def session() -> AsyncIterator[AsyncSession]:
+    test_engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        async with test_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    except OSError as exc:
+        await test_engine.dispose()
+        if IN_CI:
+            pytest.fail(f"Postgres required in CI but unreachable: {exc}")
+        pytest.skip(f"Postgres not reachable: {exc}")
+
+    async with async_sessionmaker(test_engine, expire_on_commit=False)() as s:
+        yield s
+
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await test_engine.dispose()
+
+
+async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: AsyncSession) -> None:
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        refused = await client.post("/v1/admin/demo/reset")
+        assert refused.status_code == 409
+
+        await reset_demo(session, datetime.now(OPERATING_TZ).date())
+        first = await demo_loaded_at(session)
+        await session.commit()  # end the read so the next load time is a new transaction's
+
+        done = await client.post("/v1/admin/demo/reset")
+        assert done.status_code == 200
+        assert (done.json()["technicians"], done.json()["jobs"]) == (8, 40)
+
+    reloaded = await demo_loaded_at(session)
+    assert first is not None and reloaded is not None and reloaded > first
+    assert len(await PostgresRepository(session, actor="test").list_technicians()) == 8
+
+
+async def test_daily_reset_leaves_other_databases_alone(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("dispatch_engine.worker.tasks.DATABASE_URL", TEST_DATABASE_URL)
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+    assert await reset_if_due(tomorrow) is False  # no demo here: never wiped
+
+    await reset_demo(session, datetime.now(OPERATING_TZ).date())
+    await session.commit()
+    assert await reset_if_due(tomorrow) is True
+    assert await reset_if_due(datetime.now(UTC)) is False  # just loaded: not due again

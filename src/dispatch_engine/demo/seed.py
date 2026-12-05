@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch_engine.domain import (
@@ -54,19 +54,20 @@ class District:
     lat: float
     lng: float
     streets: tuple[str, ...]
+    spread: float = 0.0025  # degrees around the anchor; wider only well away from the shore
 
 
 DISTRICTS = (
     District("Kadıköy", 40.9905, 29.0300, ("Moda Cd.", "Bahariye Cd.", "Söğütlüçeşme Cd.")),
     District("Üsküdar", 41.0240, 29.0200, ("Hakimiyeti Milliye Cd.", "Selmanipak Cd.")),
-    District("Ataşehir", 40.9920, 29.1240, ("Atatürk Blv.", "Barbaros Mah. Sk.")),
-    District("Ümraniye", 41.0160, 29.1180, ("Alemdağ Cd.", "Şerifali Sk.")),
+    District("Ataşehir", 40.9920, 29.1240, ("Atatürk Blv.", "Barbaros Mah. Sk."), 0.006),
+    District("Ümraniye", 41.0160, 29.1180, ("Alemdağ Cd.", "Şerifali Sk."), 0.006),
     District("Maltepe", 40.9380, 29.1350, ("Bağdat Cd.", "Cevizli Sk.")),
     District("Beşiktaş", 41.0440, 29.0060, ("Barbaros Blv.", "Ihlamurdere Cd.")),
-    District("Şişli", 41.0600, 28.9870, ("Halaskargazi Cd.", "Abide-i Hürriyet Cd.")),
-    District("Kağıthane", 41.0800, 28.9750, ("Cendere Cd.", "Hamidiye Sk.")),
+    District("Şişli", 41.0600, 28.9870, ("Halaskargazi Cd.", "Abide-i Hürriyet Cd."), 0.005),
+    District("Kağıthane", 41.0800, 28.9750, ("Cendere Cd.", "Hamidiye Sk."), 0.006),
     District("Bakırköy", 40.9800, 28.8740, ("İstanbul Cd.", "Ebuzziya Cd.")),
-    District("Bahçelievler", 41.0010, 28.8610, ("Adnan Kahveci Blv.", "Bahçelievler Sk.")),
+    District("Bahçelievler", 41.0010, 28.8610, ("Adnan Kahveci Blv.", "Bahçelievler Sk."), 0.006),
     District("Fatih", 41.0190, 28.9400, ("Fevzi Paşa Cd.", "Kızılelma Cd.")),
     District("Zeytinburnu", 40.9960, 28.9050, ("58. Bulvar", "Beştelsiz Sk.")),
 )
@@ -123,10 +124,10 @@ PRIORITY_MIX = (
 
 
 def _near(rng: random.Random, district: District) -> GeoPoint:
-    # ~±250 m around a point chosen inland, so pins stay on land.
+    # Around a point chosen inland (±250-650 m), so pins stay on land.
     return GeoPoint(
-        round(district.lat + rng.uniform(-0.0025, 0.0025), 5),
-        round(district.lng + rng.uniform(-0.0025, 0.0025), 5),
+        round(district.lat + rng.uniform(-district.spread, district.spread), 5),
+        round(district.lng + rng.uniform(-district.spread, district.spread), 5),
     )
 
 
@@ -237,6 +238,19 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
 
     await repo.commit()
     return len(technicians), len(jobs)
+
+
+async def demo_loaded_at(session: AsyncSession) -> datetime | None:
+    """When the demo was last loaded, or None if this is not a demo database.
+
+    The interlock for every automatic or remote reset: the same image runs a
+    pilot, and a pilot's database never has the demo dispatcher account, so
+    nothing but the explicit command line can wipe real data.
+    """
+    found = await session.execute(
+        select(AccountRow.created_at).where(AccountRow.email == DEMO_DISPATCHER_EMAIL)
+    )
+    return found.scalar_one_or_none()
 
 
 def default_day(now: datetime) -> date:

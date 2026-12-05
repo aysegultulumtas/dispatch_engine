@@ -26,6 +26,13 @@ Load a realistic demo day (8 technicians, 40 jobs in Istanbul; **wipes all data*
 docker compose run --rm migrate python -m dispatch_engine.demo reset
 ```
 
+Once a database holds the demo, an admin (or the API key) can reload it with
+`POST /v1/admin/demo/reset`, and the worker reloads it by itself once a day
+after 04:00 Istanbul time, so a public demo starts every morning fresh. Both
+refuse a database that was never loaded as a demo (it has no demo dispatcher
+account): the same image can run a pilot without any chance of a scheduled
+wipe. Only the command line above loads the demo into an empty database.
+
 ## Run locally
 
 Requires [uv](https://docs.astral.sh/uv/) and Docker (for Postgres + Redis).
@@ -86,6 +93,7 @@ the root so probes never depend on an API version.
 | GET    | `/v1/events/stream`             | live change feed (SSE), see below               |
 | POST   | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/auth/me` | session sign-in |
 | GET    | `/v1/me/jobs`                   | the signed-in technician's day                  |
+| POST   | `/v1/admin/demo/reset`          | admin only; reload the demo day (refused unless the database is a demo) |
 | GET    | `/health`                       | liveness, no dependencies checked               |
 | GET    | `/ready`                        | readiness, pings Postgres + Redis               |
 
@@ -243,8 +251,8 @@ day (40 jobs, 8 technicians):
 
 |                          | Jobs booked | Driving to them |
 | ------------------------ | ----------- | --------------- |
-| Greedy, one at a time    | 35          | 1049 min, 331 km |
-| Optimizer (VRPTW)        | 37          | 528 min, 165 km |
+| Greedy, one at a time    | 35          | 1051 min, 332 km |
+| Optimizer (VRPTW)        | 37          | 561 min, 174 km |
 
 ## Known limits
 

@@ -15,6 +15,7 @@ from rq import SimpleWorker, Worker
 
 from ..infra.queue import dispatch_queue, redis_conn
 from ..observability import configure_logging, configure_tracing
+from .demo_reset import schedule_demo_resets
 from .maintenance import schedule_sweeps
 
 WorkerClass = SimpleWorker if sys.platform == "win32" else Worker
@@ -23,4 +24,5 @@ if __name__ == "__main__":
     configure_logging()
     configure_tracing()
     schedule_sweeps(dispatch_queue)
+    schedule_demo_resets(dispatch_queue)
     WorkerClass([dispatch_queue], connection=redis_conn).work(with_scheduler=True)
