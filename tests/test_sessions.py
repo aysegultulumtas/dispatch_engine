@@ -194,3 +194,11 @@ def test_technician_adds_a_note_to_their_own_job(signed_in_as, crew: dict[str, s
     assert c.post(f"/v1/jobs/{crew['bob_job']}/notes", json={"text": "x"}).status_code == 404
     assert c.post(f"/v1/jobs/{crew['ada_job']}/notes", json={"text": "   "}).status_code == 422
     assert c.post(f"/v1/jobs/{crew['ada_job']}/notes", json={"text": "x" * 1001}).status_code == 422
+
+
+def test_a_completed_job_stays_on_the_technicians_list(signed_in_as, crew: dict[str, str]) -> None:  # type: ignore[no-untyped-def]
+    c = signed_in_as("ada")
+    for status in ("en_route", "on_site", "completed"):
+        c.post(f"/v1/jobs/{crew['ada_job']}/transition", json={"to": status})
+    listed = c.get("/v1/me/jobs").json()
+    assert [(j["id"], j["status"]) for j in listed] == [(crew["ada_job"], "completed")]

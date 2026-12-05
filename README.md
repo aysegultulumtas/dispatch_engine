@@ -132,8 +132,9 @@ docker compose run --rm migrate python -m dispatch_engine.admin create-account  
 
 ### Idempotency
 
-`POST /v1/technicians`, `/v1/jobs` and `/v1/dispatch-runs` accept an optional
-`Idempotency-Key` header (Stripe pattern). Replaying the same key with the same
+Every `POST` under `/v1` (creates, field steps, notes; not sign-in/out) accepts
+an optional `Idempotency-Key` header (Stripe pattern); the web app sends one on
+every write and retries a write whose answer was lost with the same key. Replaying the same key with the same
 body returns the original status and body without repeating the side effect;
 the same key with a different body → `422`; a key whose first request is still
 running → `409`. Keys are stored in Postgres (`idempotency_keys`) and expire

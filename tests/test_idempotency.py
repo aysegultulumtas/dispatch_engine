@@ -64,3 +64,39 @@ def test_dispatch_run_replay_enqueues_once(client: TestClient) -> None:
     second = client.post("/v1/dispatch-runs", headers={"Idempotency-Key": "run-1"})
     assert first.status_code == second.status_code == 202
     assert first.json()["id"] == second.json()["id"]
+
+
+def test_a_retried_field_step_replays_instead_of_conflicting(client: TestClient) -> None:
+    client.post("/v1/technicians", json={"name": "Ada", "max_jobs": 2, "skills": ["hvac"]})
+    job = client.post("/v1/jobs", json={"title": "AC", "skill": "hvac"}).json()
+    client.post(f"/v1/jobs/{job['id']}/dispatch")
+    step = {"Idempotency-Key": "step-1"}
+    first = client.post(f"/v1/jobs/{job['id']}/transition", json={"to": "en_route"}, headers=step)
+    again = client.post(f"/v1/jobs/{job['id']}/transition", json={"to": "en_route"}, headers=step)
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert again.json() == first.json()
+    fresh = client.post(f"/v1/jobs/{job['id']}/transition", json={"to": "en_route"})
+    assert fresh.status_code == 409  # without the key it is a genuine second request
+
+
+def test_a_retried_note_is_saved_once(client: TestClient) -> None:
+    client.post("/v1/technicians", json={"name": "Ada", "max_jobs": 2, "skills": ["hvac"]})
+    job = client.post("/v1/jobs", json={"title": "AC", "skill": "hvac"}).json()
+    for _ in range(2):
+        r = client.post(
+            f"/v1/jobs/{job['id']}/notes",
+            json={"text": "gate code"},
+            headers={"Idempotency-Key": "n1"},
+        )
+        assert r.status_code == 201
+    notes = [
+        e for e in client.get(f"/v1/jobs/{job['id']}/events").json() if e["kind"] == "note_added"
+    ]
+    assert len(notes) == 1
+
+
+def test_sign_in_is_not_cached(client: TestClient) -> None:
+    body = {"email": "nobody@example.com", "password": "x"}
+    for _ in range(2):
+        r = client.post("/v1/auth/login", json=body, headers={"Idempotency-Key": "login"})
+        assert r.status_code == 401  # evaluated each time, never replayed

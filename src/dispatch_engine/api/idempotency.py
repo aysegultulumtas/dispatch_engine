@@ -16,8 +16,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from dispatch_engine.infra.idempotency import IdempotencyStore
 
-# Creating endpoints only: the rest are either reads or already idempotent by id.
-IDEMPOTENT_PATHS = frozenset({"/v1/technicians", "/v1/jobs", "/v1/dispatch-runs"})
+# Every write under /v1: creates (a retried POST must not create twice), field
+# steps (a retried "en route" must replay, not answer 409), notes. Sign-in and
+# sign-out are left out: their responses carry cookies, not data to replay.
+
+
+def is_covered(path: str) -> bool:
+    return path.startswith("/v1/") and not path.startswith("/v1/auth/")
+
 
 HEADER = "Idempotency-Key"
 
@@ -27,7 +33,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         key = request.headers.get(HEADER)
-        if key is None or request.method != "POST" or request.url.path not in IDEMPOTENT_PATHS:
+        if key is None or request.method != "POST" or not is_covered(request.url.path):
             return await call_next(request)
 
         body = await request.body()
