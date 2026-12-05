@@ -1,39 +1,167 @@
-# dispatch-engine
+# Dispatch Engine
 
-Capacity- and skill-aware job assignment for field-service technicians.
-A modular monolith: framework-free domain rules, a FastAPI edge, and a
-PostgreSQL repository behind a small protocol.
+[![CI](https://github.com/aysegultulumtas/dispatch_engine/actions/workflows/ci.yml/badge.svg)](https://github.com/aysegultulumtas/dispatch_engine/actions/workflows/ci.yml)
+
+A dispatch system for field-service teams (heating, plumbing, electrical,
+appliance repair). Dispatchers plan the crew's day on one screen. An optimizer
+books the waiting jobs and explains every booking. Technicians run their day
+from their phone.
+
+This repository is the backend: a FastAPI modular monolith with PostgreSQL, a
+Redis/RQ worker and OR-Tools. The web app lives in
+[dispatch-helper-ui](https://github.com/aysegultulumtas/dispatch-helper-ui).
+
+![Dispatcher board: unassigned queue on the left, one timeline row per technician](docs/images/board.png)
+
+## What it does
+
+**For the dispatcher**
+
+- A queue of waiting jobs, most urgent first, coloured when an arrival window
+  is about to close or has been missed.
+- A timeline per technician, and a map of jobs and technician bases.
+- Drag a job onto a technician and a time. The server checks skill, job limit,
+  shift, arrival window and drive time from the previous job. A rejected move
+  snaps back with the server's reason.
+- **Optimize** books every waiting job in one go, then explains the result:
+  why each job landed where it did, and why the rest is still waiting.
+- Changes made elsewhere (another dispatcher, a technician in the field) show
+  up without a reload.
+
+![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
+
+**For the technician**
+
+- Today's jobs in order, the next one highlighted, and one large button for
+  the next step: *Start driving → I've arrived → Complete job*.
+- Navigation to the address, a call button and notes. The page can be added to
+  the phone's home screen.
+
+<p>
+  <img src="docs/images/run.png" alt="Optimizer run: booked jobs with the drive to each, compared with one-at-a-time dispatch" width="66%">
+  <img src="docs/images/technician.png" alt="Technician view on a phone: next job with Navigate, Call and Start driving" width="25%">
+</p>
+
+## Why an optimizer
+
+The obvious approach books jobs one at a time, each with whoever can start it
+first. It is fast, and it is short-sighted: early bookings use up the
+technicians that later jobs needed, and crews criss-cross the city.
+
+The optimizer plans each day as a vehicle routing problem with time windows
+(OR-Tools). Technicians are vehicles leaving home at the start of their shift,
+and jobs are visits with a duration and an arrival window. It places as many
+jobs as possible, most urgent first, and only then minimises driving. Every
+run also replays the same input through one-at-a-time dispatch, so the gain
+is measured on each run rather than claimed once. On the demo day
+(40 jobs, 8 technicians, Istanbul):
+
+|                       | Jobs booked | Driving to them  |
+| --------------------- | ----------- | ---------------- |
+| One at a time         | 35          | 1051 min, 332 km |
+| Optimizer (VRPTW)     | 37          | 561 min, 174 km  |
+
+The solver's plan is advice, not a decision. Each booking is checked again
+against the same rules as a manual booking, under row locks, before it is
+saved. The explanation comes from those checks too, not from the solver: for
+each job left waiting it names the first rule that stops it, such as "all 3
+plumbing technicians are booked 09:00–12:00", along with the bookings holding
+that time.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph browser [Browser]
+    D[Dispatcher console]
+    T[Technician phone view]
+  end
+  D -- HTTPS --> C[Caddy]
+  T -- HTTPS --> C
+  C -- "/v1 (REST + SSE)" --> A[API: FastAPI]
+  C -- pages --> U[UI server: TanStack Start]
+  A -- SQL --> P[(PostgreSQL: source of truth)]
+  A -- "queue a run" --> R[(Redis)]
+  R --> W[Worker: RQ + OR-Tools]
+  W -- SQL --> P
+```
+
+One Docker image holds both the API and the worker; they differ only in the
+command they run. Inside the image the code is split into four layers, and
+the business rules import neither the web framework nor the database:
 
 ```
-api/      FastAPI routes + Pydantic schemas   (HTTP shape only)
-domain/   Job, Technician, DispatchEngine     (rules, no framework imports)
-infra/    SQLAlchemy 2.0 async + Alembic      (storage shape only)
+domain/   jobs, technicians, scheduling rules, optimizer, explanations   (plain Python + OR-Tools)
+api/      routes, schemas, sign-in and roles, idempotency, rate limits, live feeds
+infra/    PostgreSQL repositories (SQLAlchemy 2.0 async, Alembic), Redis queue and buckets
+worker/   batch dispatch runs, hourly maintenance sweep, daily demo reset
 ```
 
-## Run with Docker
+### Technical decisions
+
+- **A modular monolith, not services.** One codebase and one image, with clear
+  layer boundaries. A batch run is the only CPU-heavy work, and it already has
+  its own process (the worker).
+- **PostgreSQL is the source of truth; Redis is only transport.** A dispatch
+  run is a row first and a queue entry second. If Redis loses it, an hourly
+  sweep puts it back in the queue or fails it as stale.
+- **Rules live in one place.** Manual bookings, drag-and-drop and the
+  optimizer all pass the same `check_fit`. Writes lock the technician, then
+  the job, so two dispatchers cannot book the same hour twice; a test proves
+  this, and it fails when the lock is removed.
+- **Server-side sessions, not JWTs.** A session can be revoked (sign-out,
+  demo reset). The UI reaches the API through its own origin, so the cookie
+  is first-party in every browser, Safari and iOS included.
+- **Idempotency keys on every write.** The web app retries a write whose
+  answer was lost, and the server replays the first answer instead of
+  repeating the action.
+- **Server-Sent Events, not WebSockets.** Updates only flow from server to
+  browser. Every change is a row in `job_events` with a global sequence
+  number; a reconnecting browser resumes from the last one it saw.
+- **Straight-line drive times, not a map API.** For one city, distance × 1.3
+  at 25 km/h orders the day well enough, at no cost and with no outage risk.
+  Real road routing is on the roadmap.
+
+## Quality
+
+- **Backend:** 168 tests, run in CI against real PostgreSQL and Redis
+  (concurrency, sessions, idempotency, optimizer invariants on random
+  scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
+- **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
+  against this backend: drag-and-drop booking, a rejected move, an
+  optimizer run, and the technician flow on a phone-sized screen.
+- **Accessibility:** Lighthouse scores 100 on the board, runs, sign-in and
+  technician screens. Every drag-and-drop action has a keyboard alternative.
+
+## Try it locally
 
 ```sh
 docker compose up --build
+docker compose run --rm migrate python -m dispatch_engine.demo reset   # demo day; wipes all data
 ```
 
-Starts Postgres + Redis, applies migrations (`migrate` service), then serves
-the API on <http://localhost:8000> and starts the background `worker`.
-Interactive docs: <http://localhost:8000/docs>.
+This starts PostgreSQL, Redis, migrations, the API on <http://localhost:8000>
+(interactive docs at `/docs`) and the worker. For the web app, clone
+[dispatch-helper-ui](https://github.com/aysegultulumtas/dispatch-helper-ui)
+into `dispatch-helper-ui/` and run `npm install && npm run dev`, then open
+<http://localhost:8080>. The sign-in page lists the demo accounts:
 
-Load a realistic demo day (8 technicians, 40 jobs in Istanbul; **wipes all data**):
+| Role       | Email                                                      | Password          |
+| ---------- | ---------------------------------------------------------- | ----------------- |
+| Dispatcher | `dispatcher@example.com`                                   | `dispatcher-demo` |
+| Technician | `ahmet.yilmaz@example.com` (any crew member, `first.last@example.com`) | `technician-demo` |
 
-```sh
-docker compose run --rm migrate python -m dispatch_engine.demo reset
-```
+The demo day has 8 technicians and 40 jobs across Istanbul. It is the current
+day until 13:00 Istanbul time, then the next day.
 
 Once a database holds the demo, an admin (or the API key) can reload it with
-`POST /v1/admin/demo/reset`, and the worker reloads it by itself once a day
-after 04:00 Istanbul time, so a public demo starts every morning fresh. Both
-refuse a database that was never loaded as a demo (it has no demo dispatcher
-account): the same image can run a pilot without any chance of a scheduled
+`POST /v1/admin/demo/reset`. The worker also reloads it once a day after
+04:00 Istanbul time, so a public demo starts every morning fresh. Both refuse
+a database that was never loaded as a demo (it has no demo dispatcher
+account), so the same image can run a pilot without any chance of a scheduled
 wipe. Only the command line above loads the demo into an empty database.
 
-## Run locally
+## Development
 
 Requires [uv](https://docs.astral.sh/uv/) and Docker (for Postgres + Redis).
 
@@ -55,10 +183,8 @@ that reason).
 `os.fork`) when `sys.platform == "win32"`; the container always uses the
 regular forking `Worker` on Linux.
 
-## Test
-
 ```sh
-uv run pytest                            # unit + API tests, in-memory repository
+uv run pytest                            # Postgres/Redis tests need `docker compose up -d postgres redis`
 uv run pytest --cov                      # with coverage report
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
@@ -68,7 +194,14 @@ Postgres-backed tests run against a separate `dispatch_test` database (created
 by `docker/init-test-db.sql`) and skip when it is unreachable; in CI they are
 required.
 
-## API
+## Deploy
+
+One small server runs everything with Docker Compose: `docker-compose.prod.yml`
+on top of the development file adds the UI and Caddy (HTTPS, one origin for the
+UI and the API) and publishes nothing but ports 80/443. Step by step, with cost
+and teardown: [docs/deploy.md](docs/deploy.md).
+
+## API reference
 
 All data endpoints are versioned under `/v1`; `/health` and `/ready` stay at
 the root so probes never depend on an API version.
@@ -195,8 +328,9 @@ already pauses batch dispatch, does not take the whole API with it.
 ### Audit trail
 
 Every job's creation, status change (`pending→assigned`, `assigned→completed`),
-reschedule and note is appended to `job_events` with the actor that caused it: `api` for a request,
-`worker:<run_id>` for a batch run, or the signed-in person's email (`api-key` for the machine key). `GET /v1/jobs/{id}/events` returns them
+reschedule and note is appended to `job_events` with the actor that caused it:
+the signed-in person's email, `api-key` for the machine key, or
+`worker:<run_id>` for a batch run. `GET /v1/jobs/{id}/events` returns them
 oldest first. Rows are never updated or deleted. There is no DELETE endpoint,
 so there is no soft-delete either.
 
@@ -247,30 +381,42 @@ the drive to each booked job and where from, and for each job left waiting one
 reason, checked in the order a dispatcher would ask (nobody has the skill, the
 window already closed, everyone is at their job limit, nobody works then, the
 time is booked up — with the bookings holding it). Each run also replays the
-same input through one-at-a-time greedy dispatch for comparison. On the demo
-day (40 jobs, 8 technicians):
-
-|                          | Jobs booked | Driving to them |
-| ------------------------ | ----------- | --------------- |
-| Greedy, one at a time    | 35          | 1051 min, 332 km |
-| Optimizer (VRPTW)        | 37          | 561 min, 174 km |
-
-## Deploy
-
-One small server runs everything with Docker Compose: `docker-compose.prod.yml`
-on top of the development file adds the UI and Caddy (HTTPS, one origin for the
-UI and the API) and publishes nothing but ports 80/443. Step by step, with cost
-and teardown: [docs/deploy.md](docs/deploy.md).
+same input through one-at-a-time greedy dispatch for comparison (see
+[Why an optimizer](#why-an-optimizer)).
 
 ## Known limits
 
-- **Redis is a single instance (SPOF).** If it goes down, `POST /dispatch-runs`
-  fails and the worker idles; already-recorded runs are safe because Postgres is
-  the source of truth (Redis is transport only). Redis Sentinel (1 replica +
-  3 sentinels, quorum 2) is the standard fix; the public demo runs on one
-  server, where it would add operational surface without removing the server
-  itself as the single point of failure. It becomes worth it with a pilot.
+This is a pilot-sized product: one company, one city, a small crew.
+
+- **One server, one Redis.** The demo runs on a single machine with no
+  failover. If Redis goes down, batch dispatch pauses and rate limits are
+  counted per API process. Runs already recorded are safe, because Postgres is
+  the source of truth. Redis Sentinel (1 replica + 3 sentinels, quorum 2) is
+  the standard fix, but on one server it would add moving parts without
+  removing the server itself as the single point of failure. It becomes worth
+  it with a pilot.
+- **No backups on the demo.** It reloads every morning. A pilot would add
+  server backups or a nightly `pg_dump`.
 - **Accounts are local, one organisation.** No SSO/OAuth, no password reset by
-  email, no multi-tenancy: a pilot company's handful of dispatchers and
-  technicians is created by an operator. The machine API key is a single
-  shared secret with full access.
+  email, no multi-tenancy. An operator creates a pilot company's handful of
+  dispatchers and technicians. The machine API key is a single shared secret
+  with full access.
+- **Demo accounts are shared.** Every visitor signs in as the same dispatcher,
+  so visitors share its rate limit and see each other's changes (live, which
+  is half the point).
+- **Drive times are estimates.** Straight-line distance × 1.3 at 25 km/h, with
+  no traffic.
+- **The technician app needs a connection.** There is no offline mode.
+
+## Roadmap
+
+Deliberately out of scope for the pilot:
+
+- multi-tenancy, billing and payments
+- SMS or email notifications to customers, a customer portal
+- offline mode, photos and signatures, a native mobile app
+- inventory and parts
+- routing on the real road network (OSRM or a commercial API) instead of
+  straight-line estimates
+- Kafka or WebSockets (SSE and one worker cover today's one-way, low-volume
+  traffic)
