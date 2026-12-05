@@ -25,8 +25,11 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobStatus,
     Priority,
+    RunReport,
     Technician,
     TimeWindow,
+    Unplaced,
+    UnplacedReason,
 )
 
 from .orm import DispatchRunRow, JobEventRow, JobRow, TechnicianRow
@@ -107,20 +110,77 @@ def _write_technician(row: TechnicianRow, technician: Technician) -> None:
     row.active = technician.active
 
 
+def _assignment_to_json(a: Assignment) -> dict[str, Any]:
+    return {
+        "job_id": str(a.job_id),
+        "technician_id": str(a.technician_id),
+        "scheduled_start": a.scheduled_start.isoformat() if a.scheduled_start else "",
+        "travel_minutes": a.travel_minutes,
+        "distance_km": a.distance_km,
+        "previous_job_id": str(a.previous_job_id) if a.previous_job_id else None,
+    }
+
+
+def _assignment_from_json(a: dict[str, Any]) -> Assignment:
+    # .get(): runs recorded before scheduling or before legs lack the newer keys.
+    return Assignment(
+        job_id=UUID(a["job_id"]),
+        technician_id=UUID(a["technician_id"]),
+        scheduled_start=datetime.fromisoformat(a["scheduled_start"])
+        if a.get("scheduled_start")
+        else None,
+        travel_minutes=a.get("travel_minutes", 0),
+        distance_km=a.get("distance_km", 0.0),
+        previous_job_id=UUID(a["previous_job_id"]) if a.get("previous_job_id") else None,
+    )
+
+
+def _report_to_json(r: RunReport) -> dict[str, Any]:
+    return {
+        "considered": r.considered,
+        "drive_minutes": r.drive_minutes,
+        "drive_km": r.drive_km,
+        "baseline_placed": r.baseline_placed,
+        "baseline_drive_minutes": r.baseline_drive_minutes,
+        "baseline_drive_km": r.baseline_drive_km,
+        "unplaced": [
+            {
+                "job_id": str(u.job_id),
+                "reason": u.reason.value,
+                "detail": u.detail,
+                "blocking_job_ids": [str(b) for b in u.blocking_job_ids],
+            }
+            for u in r.unplaced
+        ],
+    }
+
+
+def _report_from_json(r: dict[str, Any]) -> RunReport:
+    return RunReport(
+        considered=r["considered"],
+        drive_minutes=r["drive_minutes"],
+        drive_km=r["drive_km"],
+        baseline_placed=r["baseline_placed"],
+        baseline_drive_minutes=r["baseline_drive_minutes"],
+        baseline_drive_km=r["baseline_drive_km"],
+        unplaced=[
+            Unplaced(
+                job_id=UUID(u["job_id"]),
+                reason=UnplacedReason(u["reason"]),
+                detail=u["detail"],
+                blocking_job_ids=tuple(UUID(b) for b in u["blocking_job_ids"]),
+            )
+            for u in r["unplaced"]
+        ],
+    )
+
+
 def _dispatch_run_to_domain(row: DispatchRunRow) -> DispatchRun:
     return DispatchRun(
         id=row.id,
         status=DispatchRunStatus(row.status),
-        assignments=[
-            Assignment(
-                job_id=UUID(a["job_id"]),
-                technician_id=UUID(a["technician_id"]),
-                scheduled_start=datetime.fromisoformat(a["scheduled_start"])
-                if a.get("scheduled_start")
-                else None,
-            )
-            for a in row.assignments
-        ],
+        assignments=[_assignment_from_json(a) for a in row.assignments],
+        report=_report_from_json(row.report) if row.report else None,
         error=row.error,
         created_at=row.created_at,
     )
@@ -320,6 +380,15 @@ class PostgresRepository:
         await self._session.flush()
         return run
 
+    async def list_dispatch_runs(self, limit: int) -> list[DispatchRun]:
+        stmt = (
+            select(DispatchRunRow)
+            .order_by(DispatchRunRow.created_at.desc(), DispatchRunRow.id.desc())
+            .limit(limit)
+        )
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_dispatch_run_to_domain(row) for row in rows]
+
     async def get_dispatch_run(self, run_id: UUID) -> DispatchRun | None:
         row = await self._session.get(DispatchRunRow, run_id, populate_existing=True)
         return _dispatch_run_to_domain(row) if row else None
@@ -329,14 +398,8 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"dispatch run {run.id} not found")
         row.status = run.status.value
-        row.assignments = [
-            {
-                "job_id": str(a.job_id),
-                "technician_id": str(a.technician_id),
-                "scheduled_start": a.scheduled_start.isoformat() if a.scheduled_start else "",
-            }
-            for a in run.assignments
-        ]
+        row.assignments = [_assignment_to_json(a) for a in run.assignments]
+        row.report = _report_to_json(run.report) if run.report else None
         row.error = run.error
 
     async def list_stale_dispatch_runs(

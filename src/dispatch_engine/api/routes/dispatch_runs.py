@@ -1,9 +1,10 @@
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from typing import Annotated
 from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
 from dispatch_engine.domain import DispatchRun, DispatchRunStatus
@@ -38,6 +39,14 @@ async def create_dispatch_run(repo: Repository, queue: DispatchQueue) -> Dispatc
     # slow/unavailable broker doesn't stall every other request being served.
     await anyio.to_thread.run_sync(enqueue_dispatch, queue, run.id)
     return DispatchRunRead.from_domain(run)
+
+
+@router.get("")
+async def list_dispatch_runs(
+    repo: Repository, limit: Annotated[int, Query(ge=1, le=100)] = 20
+) -> list[DispatchRunRead]:
+    """The most recent runs, newest first (finished ones are swept after 30 days)."""
+    return [DispatchRunRead.from_domain(r) for r in await repo.list_dispatch_runs(limit)]
 
 
 @router.get("/{run_id}")

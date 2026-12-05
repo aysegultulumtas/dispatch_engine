@@ -30,7 +30,7 @@ def local_day(moment: datetime) -> date:
     return moment.astimezone(OPERATING_TZ).date()
 
 
-def _clock(moment: datetime) -> str:
+def local_clock(moment: datetime) -> str:
     return moment.astimezone(OPERATING_TZ).strftime("%H:%M")
 
 
@@ -76,17 +76,17 @@ def check_fit(
     """Raise ScheduleConflict unless `job` can start at `start` for `technician`."""
     end = start + job.duration
     if not_before is not None and start < _round(not_before, up=False):
-        raise ScheduleConflict(f"{_clock(start)} is in the past")
+        raise ScheduleConflict(f"{local_clock(start)} is in the past")
     if job.window is not None and not job.window.contains(start):
         raise ScheduleConflict(
-            f"'{job.title}' must start between {_clock(job.window.start)} "
-            f"and {_clock(job.window.end)}"
+            f"'{job.title}' must start between {local_clock(job.window.start)} "
+            f"and {local_clock(job.window.end)}"
         )
     shift_start, shift_end = shift_bounds(technician, local_day(start))
     if start < shift_start or end > shift_end:
         raise ScheduleConflict(
-            f"{technician.name}'s shift is {_clock(shift_start)}–{_clock(shift_end)}; "
-            f"{_clock(start)}–{_clock(end)} does not fit"
+            f"{technician.name}'s shift is {local_clock(shift_start)}–{local_clock(shift_end)}; "
+            f"{local_clock(start)}–{local_clock(end)} does not fit"
         )
     for other in booked:
         other_start, other_end = other.scheduled_start, other.scheduled_end
@@ -99,7 +99,7 @@ def check_fit(
             continue
         raise ScheduleConflict(
             f"{technician.name} is busy with '{other.title}' "
-            f"{_clock(other_start)}–{_clock(other_end)} (drive time included)"
+            f"{local_clock(other_start)}–{local_clock(other_end)} (drive time included)"
         )
 
 

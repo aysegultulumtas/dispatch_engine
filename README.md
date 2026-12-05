@@ -80,7 +80,8 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/complete`        | same as transition to `completed`               |
 | POST   | `/v1/jobs/{id}/notes`           | `{text}`; a note on the job's record, by its technician or a dispatcher |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
-| GET    | `/v1/dispatch-runs/{id}`        | poll for `queued\|running\|succeeded\|failed`   |
+| GET    | `/v1/dispatch-runs`             | recent runs, newest first                       |
+| GET    | `/v1/dispatch-runs/{id}`        | status, bookings with their drive, and the run's explanation |
 | GET    | `/v1/dispatch-runs/{id}/events` | Server-Sent Events, closes on a terminal status |
 | GET    | `/v1/events/stream`             | live change feed (SSE), see below               |
 | POST   | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/auth/me` | session sign-in |
@@ -210,17 +211,39 @@ you like); without it no tracer is installed and nothing tries to export. When
 on, `trace_id` is added to log lines. No collector ships with the compose
 stack.
 
-Rule violations (capacity, skill mismatch, invalid transition) return `409`;
-malformed payloads return `422`. A single `/jobs/{id}/dispatch` call stays
-synchronous and cheap (greedy: least-loaded technician with the skill).
-`/dispatch-runs` takes every pending job as one batch and solves it globally
-with OR-Tools (`ortools.graph` min-cost max-flow): first as many jobs as can be
-placed at all, then, among those solutions, the most even resulting load — so
-a job never loses its only technician to an earlier job that had another
-option, which a one-at-a-time greedy pass cannot guarantee. That is CPU work
-that would block the event loop, so the worker (a separate process, see
-`dispatch_engine.worker`) runs it and writes the result back to Postgres, which
-stays the source of truth even if Redis is momentarily down.
+Rule violations (capacity, skill mismatch, schedule conflict, invalid
+transition) return `409` with a `code`; malformed payloads return `422`. A
+single `/jobs/{id}/dispatch` call stays synchronous and cheap (greedy: whoever
+can start it first). `/dispatch-runs` hands every waiting job to the worker (a
+separate process, see `dispatch_engine.worker`), because solving is CPU work
+that would block the event loop; Postgres stays the source of truth even if
+Redis is momentarily down.
+
+### The optimizer
+
+Each day is a vehicle routing problem with time windows, solved with OR-Tools'
+routing library (`domain/optimizer.py`): technicians are vehicles that leave
+home at the start of their shift, jobs are visits with a service time and an
+arrival window, skills restrict which vehicle may serve a visit, and the cap on
+open jobs is a capacity. Jobs already booked are fixed to their technician and
+time. Leaving a job out costs a penalty that grows 4x per priority level and
+dwarfs any drive time, so the solver places as many jobs as it can, most
+urgent first, and only then minimises driving. Drive time is a haversine
+estimate (×1.3 road factor, 25 km/h); no map API. The plan is then re-checked
+job by job against the same rules a manual booking passes, under row locks.
+
+Every run explains itself (`domain/explain.py`, `GET /v1/dispatch-runs/{id}`):
+the drive to each booked job and where from, and for each job left waiting one
+reason, checked in the order a dispatcher would ask (nobody has the skill, the
+window already closed, everyone is at their job limit, nobody works then, the
+time is booked up — with the bookings holding it). Each run also replays the
+same input through one-at-a-time greedy dispatch for comparison. On the demo
+day (40 jobs, 8 technicians):
+
+|                          | Jobs booked | Driving to them |
+| ------------------------ | ----------- | --------------- |
+| Greedy, one at a time    | 35          | 1049 min, 331 km |
+| Optimizer (VRPTW)        | 37          | 528 min, 165 km |
 
 ## Known limits
 

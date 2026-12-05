@@ -17,8 +17,12 @@ def test_demo_is_deterministic() -> None:
 def test_demo_day_is_mostly_plannable_and_every_plan_is_valid() -> None:
     technicians, jobs = build_demo(DAY)
     six_am = datetime(2026, 12, 7, 6, tzinfo=OPERATING_TZ)
-    placed = DispatchEngine().dispatch_all(jobs, technicians, {}, not_before=six_am)
-    assert len(placed) >= JOB_COUNT * 0.6  # a busy but workable day, not a trivial one
+    plan = DispatchEngine().dispatch_all(jobs, technicians, {}, not_before=six_am, solve_seconds=1)
+    assert len(plan.assignments) >= JOB_COUNT * 0.6  # a busy but workable day, not a trivial one
+    # The point of the solver: at least as many jobs as one-at-a-time greedy, with less driving.
+    assert len(plan.assignments) >= plan.report.baseline_placed
+    assert plan.report.drive_minutes < plan.report.baseline_drive_minutes
+    assert len(plan.report.unplaced) == JOB_COUNT - len(plan.assignments)
     for mine in booked_by_technician(jobs).values():
         mine.sort(key=lambda j: j.scheduled_start)  # type: ignore[arg-type,return-value]
         for a, b in zip(mine, mine[1:], strict=False):
@@ -29,3 +33,20 @@ def test_demo_day_is_mostly_plannable_and_every_plan_is_valid() -> None:
 def test_default_day_switches_to_tomorrow_in_the_afternoon() -> None:
     assert default_day(datetime(2026, 12, 7, 6, tzinfo=UTC)) == DAY  # 09:00 local
     assert default_day(datetime(2026, 12, 7, 12, tzinfo=UTC)) == date(2026, 12, 8)  # 15:00 local
+
+
+def test_plans_around_the_mornings_existing_bookings() -> None:
+    # Regression: with the day's first jobs already booked (as the demo reset does)
+    # and planning started the afternoon before, a path-building first solution
+    # found nothing at all and every job was reported as unplaced.
+    technicians, jobs = build_demo(DAY)
+    six_am = datetime(2026, 12, 7, 6, tzinfo=OPERATING_TZ)
+    engine, booked = DispatchEngine(), {t.id: [] for t in technicians}  # type: ignore[var-annotated]
+    for job in jobs[:8]:
+        chosen = engine.dispatch(job, technicians, booked, six_am)
+        booked[chosen.id].append(job)
+    afternoon_before = datetime(2026, 12, 6, 15, 44, tzinfo=OPERATING_TZ)
+
+    plan = engine.dispatch_all(jobs, technicians, booked, afternoon_before, solve_seconds=1)
+
+    assert len(plan.assignments) >= plan.report.baseline_placed > 0

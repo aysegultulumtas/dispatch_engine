@@ -15,8 +15,10 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobStatus,
     Priority,
+    RunReport,
     Technician,
     TimeWindow,
+    UnplacedReason,
 )
 from dispatch_engine.infra.accounts import Account, Role
 
@@ -232,13 +234,57 @@ class AssignmentRead(BaseModel):
     job_id: UUID
     technician_id: UUID
     scheduled_start: datetime | None
+    travel_minutes: int  # the drive to this job, from home or from previous_job_id
+    distance_km: float
+    previous_job_id: UUID | None
+
+
+class UnplacedRead(BaseModel):
+    job_id: UUID
+    reason: UnplacedReason
+    detail: str
+    blocking_job_ids: list[UUID]
+
+
+class RunReportRead(BaseModel):
+    """Why the run did what it did, next to a greedy pass over the same jobs."""
+
+    considered: int
+    drive_minutes: int
+    drive_km: float
+    baseline_placed: int
+    baseline_drive_minutes: int
+    baseline_drive_km: float
+    unplaced: list[UnplacedRead]
+
+    @classmethod
+    def from_domain(cls, r: RunReport) -> "RunReportRead":
+        return cls(
+            considered=r.considered,
+            drive_minutes=r.drive_minutes,
+            drive_km=r.drive_km,
+            baseline_placed=r.baseline_placed,
+            baseline_drive_minutes=r.baseline_drive_minutes,
+            baseline_drive_km=r.baseline_drive_km,
+            unplaced=[
+                UnplacedRead(
+                    job_id=u.job_id,
+                    reason=u.reason,
+                    detail=u.detail,
+                    blocking_job_ids=list(u.blocking_job_ids),
+                )
+                for u in r.unplaced
+            ],
+        )
 
 
 class DispatchRunRead(BaseModel):
     id: UUID
     status: DispatchRunStatus
     assignments: list[AssignmentRead]
+    report: RunReportRead | None
     error: str | None
+    created_at: datetime
 
     @classmethod
     def from_domain(cls, r: DispatchRun) -> "DispatchRunRead":
@@ -250,10 +296,15 @@ class DispatchRunRead(BaseModel):
                     job_id=a.job_id,
                     technician_id=a.technician_id,
                     scheduled_start=a.scheduled_start,
+                    travel_minutes=a.travel_minutes,
+                    distance_km=a.distance_km,
+                    previous_job_id=a.previous_job_id,
                 )
                 for a in r.assignments
             ],
+            report=RunReportRead.from_domain(r.report) if r.report else None,
             error=r.error,
+            created_at=r.created_at,
         )
 
 

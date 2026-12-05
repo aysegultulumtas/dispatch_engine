@@ -1,13 +1,16 @@
-"""Assignment strategy: greedy for one job, OR-Tools matching for a batch."""
+"""Assignment strategy: greedy for one job, a routing solver for a batch."""
 
+import copy
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
-from .exceptions import InvalidTransition, NoAvailableTechnician
+from .exceptions import DomainError, InvalidTransition, NoAvailableTechnician
+from .explain import RunReport, explain_unplaced, legs_of
 from .models import Assignment, Job, JobStatus, Technician
-from .optimizer import solve_assignments
-from .scheduling import earliest_start
+from .optimizer import DAY_SOLVE_SECONDS, plan_day
+from .scheduling import SEARCH_DAYS, earliest_start, local_day
 
 Booked = Mapping[UUID, Sequence[Job]]  # technician id -> that technician's open jobs
 
@@ -20,10 +23,24 @@ def _urgency(job: Job) -> tuple[int, datetime, datetime]:
     return (-job.priority.rank, deadline, job.created_at)
 
 
+def _may_happen_on(job: Job, day: date, not_before: datetime) -> bool:
+    if job.window is None:
+        return True
+    return job.window.end >= not_before and local_day(job.window.start) <= day <= local_day(
+        job.window.end
+    )
+
+
+@dataclass(frozen=True)
+class Plan:
+    assignments: list[Assignment]
+    report: RunReport
+
+
 class DispatchEngine:
     """dispatch() is greedy (the technician who can get there first) and cheap
-    enough for a request handler; dispatch_all() matches a whole batch with the
-    min-cost-flow model in optimizer.py and runs in the background worker.
+    enough for a request handler; dispatch_all() plans a whole batch with the
+    routing model in optimizer.py and runs in the background worker.
     """
 
     def dispatch(
@@ -42,40 +59,90 @@ class DispatchEngine:
         technicians: Iterable[Technician],
         booked: Booked,
         not_before: datetime,
-    ) -> list[Assignment]:
-        """Place as many pending jobs as possible, most urgent first; skip the rest.
+        solve_seconds: float = DAY_SOLVE_SECONDS,
+    ) -> Plan:
+        """Place as many pending jobs as possible, most urgent first, with the least
+        driving; explain every job left over; measure a greedy pass on the same input.
 
-        Runs in the background worker, not a request handler, so unlike
-        dispatch() it never raises for an unplaceable job — one bad job must not
-        sink the rest of the run. The matching is order-independent: a job never
-        loses its only technician to an earlier job that had another option.
+        Day by day from `not_before`: a job with an arrival window is planned on
+        its window's day, one without on the first day it fits. Never raises for
+        an unplaceable job — one bad job must not sink the rest of the run.
         """
         technicians = list(technicians)
-        schedule = {t.id: list(booked.get(t.id, ())) for t in technicians}
         pending = sorted((j for j in jobs if j.status is JobStatus.PENDING), key=_urgency)
+        baseline = self._greedy_baseline(pending, technicians, booked, not_before)
 
-        def has_a_slot(job: Job, t: Technician) -> bool:
-            return (
-                t.can_take(job) and earliest_start(t, job, schedule[t.id], not_before) is not None
-            )
-
-        matching = solve_assignments(pending, technicians, has_a_slot)
-
-        assignments = []
-        for job in pending:
-            matched = matching.get(job.id)
-            if matched is None:
+        schedule = {t.id: list(booked.get(t.id, ())) for t in technicians}
+        placed: list[tuple[Job, Technician]] = []
+        first_day = local_day(not_before)
+        for offset in range(SEARCH_DAYS):
+            day = first_day + timedelta(days=offset)
+            candidates = [
+                j
+                for j in pending
+                if j.status is JobStatus.PENDING and _may_happen_on(j, day, not_before)
+            ]
+            if not candidates:
                 continue
-            # The matched technician's day may have filled up with jobs placed
-            # before this one; then anyone else who still has room will do.
-            placed = self._place(job, [matched], schedule, not_before) or self._place(
-                job, technicians, schedule, not_before
+            visits = plan_day(day, candidates, technicians, schedule, not_before, solve_seconds)
+            for visit in sorted(visits, key=lambda v: v.start):
+                try:  # the model and the booking rules must agree; check_fit has the last word
+                    visit.technician.take(
+                        visit.job, visit.start, schedule[visit.technician.id], not_before
+                    )
+                except DomainError:
+                    continue
+                schedule[visit.technician.id].append(visit.job)
+                placed.append((visit.job, visit.technician))
+
+        legs = legs_of(technicians, schedule)
+        assignments = [
+            Assignment(
+                job.id,
+                t.id,
+                job.scheduled_start,
+                legs[job.id].travel_minutes,
+                legs[job.id].distance_km,
+                legs[job.id].previous_job_id,
             )
-            if placed is not None:
-                chosen, start = placed
-                schedule[chosen.id].append(job)
-                assignments.append(Assignment(job.id, chosen.id, start))
-        return assignments
+            for job, t in sorted(placed, key=lambda p: p[0].scheduled_start or _NO_DEADLINE)
+        ]
+        report = RunReport(
+            considered=len(pending),
+            drive_minutes=sum(a.travel_minutes for a in assignments),
+            drive_km=round(sum(a.distance_km for a in assignments), 1),
+            baseline_placed=baseline[0],
+            baseline_drive_minutes=baseline[1],
+            baseline_drive_km=baseline[2],
+            unplaced=[
+                explain_unplaced(j, technicians, schedule, not_before)
+                for j in pending
+                if j.status is JobStatus.PENDING
+            ],
+        )
+        return Plan(assignments, report)
+
+    def _greedy_baseline(
+        self,
+        pending: list[Job],
+        technicians: list[Technician],
+        booked: Booked,
+        not_before: datetime,
+    ) -> tuple[int, int, float]:
+        """What one-job-at-a-time dispatch would have done with the same input:
+        (jobs placed, drive minutes, drive km). Works on copies."""
+        jobs, crew, schedule = copy.deepcopy(
+            (pending, technicians, {t.id: list(booked.get(t.id, ())) for t in technicians})
+        )
+        placed = []
+        for job in jobs:
+            result = self._place(job, crew, schedule, not_before)
+            if result is not None:
+                schedule[result[0].id].append(job)
+                placed.append(job.id)
+        legs = legs_of(crew, schedule)
+        minutes = sum(legs[i].travel_minutes for i in placed)
+        return len(placed), minutes, round(sum(legs[i].distance_km for i in placed), 1)
 
     @staticmethod
     def _place(

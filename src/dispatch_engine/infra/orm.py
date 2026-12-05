@@ -113,9 +113,12 @@ class DispatchRunRow(TimestampedRow, Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     status: Mapped[str] = mapped_column(String(20))
-    # [{"job_id": "...", "technician_id": "...", "scheduled_start": "<iso>"}, ...] —
+    # [{"job_id": "...", "technician_id": "...", "scheduled_start": "<iso>",
+    #   "travel_minutes": 12, "distance_km": 4.1, "previous_job_id": "..."}, ...] —
     # strings, since asyncpg's JSON codec serializes neither UUID nor datetime.
-    assignments: Mapped[list[dict[str, str]]] = mapped_column(JSONB, default=list)
+    assignments: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    # The run's explanation (domain/explain.py RunReport), same string rules.
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 

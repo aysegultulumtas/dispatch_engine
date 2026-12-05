@@ -164,6 +164,10 @@ class InMemoryRepository:
         self._run_updated_at[run.id] = run.created_at
         return run
 
+    async def list_dispatch_runs(self, limit: int) -> list[DispatchRun]:
+        newest = sorted(self._dispatch_runs.values(), key=lambda r: (r.created_at, r.id))
+        return newest[::-1][:limit]
+
     async def get_dispatch_run(self, run_id: UUID) -> DispatchRun | None:
         return self._dispatch_runs.get(run_id)
 

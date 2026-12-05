@@ -7,6 +7,7 @@ import pytest
 from dispatch_engine.domain import (
     OPERATING_TZ,
     Assignment,
+    Booked,
     CapacityExceeded,
     DispatchEngine,
     DispatchRun,
@@ -33,6 +34,17 @@ def at(hour: int, minute: int = 0, day: date = DAY) -> datetime:
 
 
 EARLY = at(6)  # "now" for most tests: before anyone's shift starts
+FAST = 0.2  # seconds of guided local search per planned day; plenty for these sizes
+
+
+def _plan(
+    jobs: list[Job], technicians: list[Technician], booked: Booked, not_before: datetime
+) -> list[Assignment]:
+    return (
+        DispatchEngine()
+        .dispatch_all(jobs, technicians, booked, not_before, solve_seconds=FAST)
+        .assignments
+    )
 
 
 def tech(name: str = "Ada", max_jobs: int = 2, *skills: str, **kw: object) -> Technician:
@@ -250,14 +262,14 @@ def test_dispatch_refuses_a_job_that_is_not_pending() -> None:
 def test_dispatch_all_assigns_what_it_can_and_skips_the_rest() -> None:
     t = tech(max_jobs=1)
     hvac_job, plumbing_job = job("X"), job("Y", "plumbing")
-    assignments = DispatchEngine().dispatch_all([hvac_job, plumbing_job], [t], {}, EARLY)
+    assignments = _plan([hvac_job, plumbing_job], [t], {}, EARLY)
     assert assignments == [Assignment(hvac_job.id, t.id, at(8))]
     assert plumbing_job.status is JobStatus.PENDING
 
 
 def test_dispatch_all_on_empty_input_returns_empty() -> None:
-    assert DispatchEngine().dispatch_all([], [tech()], {}, EARLY) == []
-    assert DispatchEngine().dispatch_all([job()], [], {}, EARLY) == []
+    assert _plan([], [tech()], {}, EARLY) == []
+    assert _plan([job()], [], {}, EARLY) == []
 
 
 def test_dispatch_all_is_not_fooled_by_job_order() -> None:
@@ -271,7 +283,7 @@ def test_dispatch_all_is_not_fooled_by_job_order() -> None:
     assert DispatchEngine().dispatch(probe, [ada, bob], {}, EARLY) is ada  # the trap
     ada.release(probe)
 
-    assignments = DispatchEngine().dispatch_all([hvac_job, electrical_job], [ada, bob], {}, EARLY)
+    assignments = _plan([hvac_job, electrical_job], [ada, bob], {}, EARLY)
     assert {(a.job_id, a.technician_id) for a in assignments} == {
         (hvac_job.id, bob.id),
         (electrical_job.id, ada.id),
@@ -283,7 +295,7 @@ def test_dispatch_all_places_urgent_work_first_when_time_is_short() -> None:
     this_morning = TimeWindow(at(8), at(9))
     low = job("Low", priority=Priority.LOW, duration_min=120, window=this_morning)
     urgent = job("Urgent", priority=Priority.URGENT, duration_min=120, window=this_morning)
-    assignments = DispatchEngine().dispatch_all([low, urgent], [t], {}, EARLY)
+    assignments = _plan([low, urgent], [t], {}, EARLY)
     assert [a.job_id for a in assignments] == [urgent.id]
 
 
@@ -293,7 +305,7 @@ def test_dispatch_all_sequences_a_day_around_windows_and_booked_work() -> None:
     t.take(booked, at(8), [])  # 08:00–09:00
     windowed = job("Afternoon only", window=TimeWindow(at(14), at(16)))
     anytime = job("Anytime")
-    DispatchEngine().dispatch_all([windowed, anytime], [t], {t.id: [booked]}, EARLY)
+    _plan([windowed, anytime], [t], {t.id: [booked]}, EARLY)
     assert anytime.scheduled_start == at(9)
     assert windowed.scheduled_start == at(14)
 
@@ -321,7 +333,7 @@ def test_dispatch_all_respects_every_rule_and_never_trails_greedy(seed: int) -> 
     jobs = [job(f"J{i}", rng.choice(skills)) for i in range(rng.randint(1, 20))]
     greedy_jobs, greedy_technicians = copy.deepcopy((jobs, technicians))
 
-    assignments = DispatchEngine().dispatch_all(jobs, technicians, {}, EARLY)
+    assignments = _plan(jobs, technicians, {}, EARLY)
 
     assigned = {a.job_id for a in assignments}
     assert len(assigned) == len(assignments)
@@ -373,7 +385,7 @@ def test_dispatch_all_with_windows_locations_and_shifts_stays_valid(seed: int) -
             )
         )
 
-    DispatchEngine().dispatch_all(jobs, technicians, {}, EARLY)
+    _plan(jobs, technicians, {}, EARLY)
 
     _assert_schedule_is_valid(jobs, technicians)
 
@@ -416,3 +428,21 @@ def test_dispatch_run_rejects_out_of_order_transitions() -> None:
     run.start()
     with pytest.raises(InvalidTransition):
         run.start()  # already running
+
+
+def test_plan_day_falls_back_to_the_bookings_when_no_first_solution_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ortools.constraint_solver import pywrapcp
+
+    from dispatch_engine.domain.optimizer import plan_day
+
+    monkeypatch.setattr(pywrapcp.RoutingModel, "SolveWithParameters", lambda self, params: None)
+    t = tech(max_jobs=5)
+    booked = job("Booked")
+    t.take(booked, at(13), [])
+    waiting = job("Waiting", window=TimeWindow(at(9), at(10)))
+
+    visits = plan_day(DAY, [waiting], [t], {t.id: [booked]}, EARLY, solve_seconds=FAST)
+
+    assert [(v.job.id, v.start) for v in visits] == [(waiting.id, at(9))]

@@ -10,6 +10,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, time, timedelta
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,13 +23,18 @@ from dispatch_engine.api.deps import get_db_session
 from dispatch_engine.api.ratelimit import rate_limit
 from dispatch_engine.domain import (
     OPERATING_TZ,
+    Assignment,
+    DispatchRun,
     GeoPoint,
     Job,
     JobEventKind,
     JobStatus,
     Priority,
+    RunReport,
     Technician,
     TimeWindow,
+    Unplaced,
+    UnplacedReason,
     day_bounds,
 )
 from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
@@ -399,3 +405,28 @@ async def test_audit_names_the_caller_and_keeps_notes(session: AsyncSession) -> 
         (JobEventKind.NOTE_ADDED, "api-key", "gate code 4512"),
     ]
     assert events[0].seq < events[1].seq
+
+
+async def test_run_report_and_legs_round_trip(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    run = await repo.add_dispatch_run(DispatchRun())
+    run.start()
+    job_id, tech_id, blocker = uuid4(), uuid4(), uuid4()
+    report = RunReport(
+        considered=3,
+        drive_minutes=40,
+        drive_km=12.5,
+        baseline_placed=1,
+        baseline_drive_minutes=70,
+        baseline_drive_km=21.0,
+        unplaced=[Unplaced(uuid4(), UnplacedReason.FULLY_BOOKED, "booked up", (blocker,))],
+    )
+    run.succeed([Assignment(job_id, tech_id, at(9), 15, 4.2, None)], report)
+    await repo.update_dispatch_run(run)
+    await repo.commit()
+
+    stored = await repo.get_dispatch_run(run.id)
+    assert stored is not None
+    assert stored.report == report
+    assert stored.assignments == [Assignment(job_id, tech_id, at(9), 15, 4.2, None)]
+    assert [r.id for r in await repo.list_dispatch_runs(5)] == [run.id]

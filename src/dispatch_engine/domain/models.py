@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from .exceptions import (
@@ -16,6 +17,9 @@ from .exceptions import (
 )
 from .geo import GeoPoint
 from .scheduling import check_fit
+
+if TYPE_CHECKING:
+    from .explain import RunReport
 
 
 class Priority(StrEnum):
@@ -238,6 +242,9 @@ class Assignment:
     job_id: UUID
     technician_id: UUID
     scheduled_start: datetime | None = None  # None only on runs recorded before scheduling
+    travel_minutes: int = 0  # the drive to this job: from home, or from the previous job
+    distance_km: float = 0.0
+    previous_job_id: UUID | None = None
 
 
 @dataclass
@@ -249,6 +256,7 @@ class DispatchRun:
     id: UUID = field(default_factory=uuid4)
     status: DispatchRunStatus = DispatchRunStatus.QUEUED
     assignments: list[Assignment] = field(default_factory=list)
+    report: RunReport | None = None  # why it did what it did (see explain.py)
     error: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -257,10 +265,11 @@ class DispatchRun:
             raise InvalidTransition(f"dispatch run {self.id} is {self.status}, cannot start")
         self.status = DispatchRunStatus.RUNNING
 
-    def succeed(self, assignments: list[Assignment]) -> None:
+    def succeed(self, assignments: list[Assignment], report: RunReport | None = None) -> None:
         if self.status is not DispatchRunStatus.RUNNING:
             raise InvalidTransition(f"dispatch run {self.id} is {self.status}, cannot succeed")
         self.assignments = assignments
+        self.report = report
         self.status = DispatchRunStatus.SUCCEEDED
 
     def fail(self, error: str) -> None:

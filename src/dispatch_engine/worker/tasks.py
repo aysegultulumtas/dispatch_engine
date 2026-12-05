@@ -12,6 +12,7 @@ tests/test_postgres_repository.py's session fixture).
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -26,6 +27,8 @@ from dispatch_engine.domain import (
     DispatchRunStatus,
     DomainError,
     JobStatus,
+    Unplaced,
+    UnplacedReason,
     booked_by_technician,
 )
 from dispatch_engine.infra.db import DATABASE_URL
@@ -88,15 +91,17 @@ async def _run_dispatch(run_id: str) -> None:
                 not_before=now,
             )
             await repo.commit()  # end the snapshot's read transaction
-            applied = await _apply(repo, plan, now)
-            run.succeed(applied)
+            applied, changed = await _apply(repo, plan.assignments, now)
+            report = replace(plan.report, unplaced=[*plan.report.unplaced, *changed])
+            run.succeed(applied, report)
             await repo.update_dispatch_run(run)
             await repo.commit()
             log.info(
                 "dispatch run succeeded",
-                planned=len(plan),
+                planned=len(plan.assignments),
                 assigned=len(applied),
-                solver="min_cost_flow",
+                baseline=report.baseline_placed,
+                solver="vrptw",
             )
         except Exception as exc:
             await session.rollback()  # nothing from a half-applied plan survives
@@ -114,30 +119,35 @@ async def _run_dispatch(run_id: str) -> None:
 
 async def _apply(
     repo: PostgresRepository, plan: list[Assignment], now: datetime
-) -> list[Assignment]:
+) -> tuple[list[Assignment], list[Unplaced]]:
     """Re-check the plan against the current state under locks and write it in one
     transaction. Whatever changed while solving (a job dispatched by hand, a
-    technician deactivated) wins; that assignment is dropped, the rest still land."""
+    technician deactivated) wins; that assignment is dropped and reported, the
+    rest still land."""
     technicians = {t.id: t for t in await repo.list_technicians(for_update=True)}
     booked = booked_by_technician(await repo.list_open_jobs())
-    applied = []
+    applied: list[Assignment] = []
+    changed: list[Unplaced] = []
     for assignment in plan:
         job = await repo.get_job(assignment.job_id, for_update=True)
         technician = technicians.get(assignment.technician_id)
         start = assignment.scheduled_start
-        if (
-            job is None
-            or technician is None
-            or start is None
-            or job.status is not JobStatus.PENDING
-        ):
+        if job is None or technician is None or start is None:
+            continue
+        if job.status is not JobStatus.PENDING:
+            changed.append(_changed(job.id, f"it was {job.status} by the time the plan was saved"))
             continue
         try:
             technician.take(job, start, booked[technician.id], not_before=now)
         except DomainError as exc:
             log.info("planned assignment no longer fits", job_id=str(job.id), reason=str(exc))
+            changed.append(_changed(job.id, str(exc)))
             continue
         booked[technician.id].append(job)
         await repo.update_job(job)
         applied.append(assignment)
-    return applied
+    return applied, changed
+
+
+def _changed(job_id: UUID, why: str) -> Unplaced:
+    return Unplaced(job_id, UnplacedReason.CHANGED_DURING_RUN, f"Planned, but not saved: {why}.")

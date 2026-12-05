@@ -77,6 +77,8 @@ async def _assert_and_drop(job_id: UUID, tech_id: UUID, run_id: UUID) -> None:
         assert job.status is JobStatus.ASSIGNED
         assert job.scheduled_start is not None
         assert run.assignments[0].scheduled_start == job.scheduled_start
+        assert run.report is not None
+        assert (run.report.considered, run.report.unplaced) == (1, [])
         events = await repo.list_job_events(job_id)
         assert [(e.from_status, e.to_status, e.actor) for e in events] == [
             (JobStatus.PENDING, JobStatus.ASSIGNED, f"worker:{run_id}")

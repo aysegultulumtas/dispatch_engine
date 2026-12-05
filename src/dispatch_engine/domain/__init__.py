@@ -1,4 +1,4 @@
-from .engine import Booked, DispatchEngine
+from .engine import Booked, DispatchEngine, Plan
 from .exceptions import (
     CapacityExceeded,
     DomainError,
@@ -8,6 +8,7 @@ from .exceptions import (
     SkillMismatch,
     TechnicianUnavailable,
 )
+from .explain import Leg, RunReport, Unplaced, UnplacedReason, explain_unplaced, legs_of
 from .geo import GeoPoint, distance_km, travel_minutes
 from .models import (
     OPEN_STATUSES,
@@ -48,18 +49,25 @@ __all__ = [
     "JobEvent",
     "JobEventKind",
     "JobStatus",
+    "Leg",
     "NoAvailableTechnician",
+    "Plan",
     "Priority",
+    "RunReport",
     "ScheduleConflict",
     "SkillMismatch",
     "Technician",
     "TechnicianUnavailable",
     "TimeWindow",
+    "Unplaced",
+    "UnplacedReason",
     "booked_by_technician",
     "check_fit",
     "day_bounds",
     "distance_km",
     "earliest_start",
+    "explain_unplaced",
+    "legs_of",
     "local_day",
     "shift_bounds",
     "travel_minutes",

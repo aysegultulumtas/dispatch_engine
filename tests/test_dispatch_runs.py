@@ -24,3 +24,12 @@ def test_get_dispatch_run_returns_persisted_state(client: TestClient) -> None:
 
 def test_get_unknown_dispatch_run_returns_404(client: TestClient) -> None:
     assert client.get("/v1/dispatch-runs/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+def test_list_dispatch_runs_newest_first(client: TestClient) -> None:
+    first = client.post("/v1/dispatch-runs").json()
+    second = client.post("/v1/dispatch-runs").json()
+    listed = client.get("/v1/dispatch-runs?limit=5").json()
+    assert [r["id"] for r in listed] == [second["id"], first["id"]]
+    assert listed[0]["report"] is None and "created_at" in listed[0]
+    assert client.get("/v1/dispatch-runs?limit=500").status_code == 422
