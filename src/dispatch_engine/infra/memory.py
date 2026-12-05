@@ -81,8 +81,21 @@ class InMemoryRepository:
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None:
         return self._jobs.get(job_id)
 
-    async def list_jobs(self, limit: int | None = None, after: Keyset | None = None) -> list[Job]:
-        return _page(self._jobs.values(), limit, after)
+    async def list_jobs(
+        self,
+        limit: int | None = None,
+        after: Keyset | None = None,
+        day: tuple[datetime, datetime] | None = None,
+    ) -> list[Job]:
+        jobs: Iterable[Job] = self._jobs.values()
+        if day is not None:
+            jobs = [
+                j
+                for j in jobs
+                if j.status is JobStatus.PENDING
+                or (j.scheduled_start is not None and day[0] <= j.scheduled_start < day[1])
+            ]
+        return _page(jobs, limit, after)
 
     async def list_open_jobs(self) -> list[Job]:
         return [j for j in self._jobs.values() if j.is_open]

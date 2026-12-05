@@ -34,8 +34,13 @@ class Repository(Protocol):
 
     async def add_job(self, job: Job) -> Job: ...
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None: ...
+    # `day` narrows the list to what a dispatcher's day view needs: every pending
+    # job, plus every job scheduled within [start, end).
     async def list_jobs(
-        self, limit: int | None = None, after: Keyset | None = None
+        self,
+        limit: int | None = None,
+        after: Keyset | None = None,
+        day: tuple[datetime, datetime] | None = None,
     ) -> list[Job]: ...
     # Assigned / en route / on site: what blocks time on someone's schedule.
     async def list_open_jobs(self) -> list[Job]: ...

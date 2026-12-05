@@ -204,3 +204,22 @@ def test_technician_with_shift_and_home(client: TestClient) -> None:
         },
     )
     assert bad.status_code == 422
+
+
+def test_day_filter_returns_the_queue_and_that_days_schedule(client: TestClient) -> None:
+    tech = _technician(client, max_jobs=5)
+    tomorrow = (datetime.now(OPERATING_TZ) + timedelta(days=1)).date()
+    later = tomorrow + timedelta(days=1)
+    pending, booked, booked_later = _job(client), _job(client), _job(client)
+    for job, day in ((booked, tomorrow), (booked_later, later)):
+        client.post(
+            f"/v1/jobs/{job['id']}/assign",
+            json={
+                "technician_id": tech["id"],
+                "scheduled_start": datetime.combine(day, time(9), OPERATING_TZ).isoformat(),
+            },
+        )
+    ids = {j["id"] for j in client.get(f"/v1/jobs?day={tomorrow.isoformat()}").json()}
+    assert ids == {pending["id"], booked["id"]}
+    assert len(client.get("/v1/jobs").json()) == 3  # no filter: everything
+    assert client.get("/v1/jobs?day=tomorrow").status_code == 422

@@ -6,12 +6,13 @@ Dispatchers may do everything here. A technician may read and progress only the
 jobs assigned to them; anyone else's job is a 404, not a 403, so its existence
 does not leak."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from dispatch_engine.domain import Job, JobStatus, booked_by_technician
+from dispatch_engine.domain import Job, JobStatus, booked_by_technician, day_bounds
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
 from ..deps import Engine, Repository
@@ -49,8 +50,18 @@ async def create_job(payload: JobCreate, repo: Repository) -> JobRead:
 
 
 @router.get("", dependencies=staff_only)
-async def list_jobs(repo: Repository, page: PageParams, response: Response) -> list[JobRead]:
-    jobs = await repo.list_jobs(limit=page.fetch_limit, after=page.after)
+async def list_jobs(
+    repo: Repository,
+    page: PageParams,
+    response: Response,
+    day: Annotated[
+        date | None,
+        Query(description="only pending jobs and jobs scheduled that day (operating timezone)"),
+    ] = None,
+) -> list[JobRead]:
+    jobs = await repo.list_jobs(
+        limit=page.fetch_limit, after=page.after, day=day_bounds(day) if day else None
+    )
     return [JobRead.from_domain(j) for j in page.apply(jobs, response)]
 
 

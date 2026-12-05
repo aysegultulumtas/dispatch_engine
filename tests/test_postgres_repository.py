@@ -29,6 +29,7 @@ from dispatch_engine.domain import (
     Priority,
     Technician,
     TimeWindow,
+    day_bounds,
 )
 from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
 from dispatch_engine.infra.db import Base
@@ -334,3 +335,29 @@ async def test_change_feed_orders_by_seq_and_scopes_to_a_technician(session: Asy
         (job.id, ada.id, bob.id),
     ]
     assert await repo.list_job_events_after(everything[-1].seq, 10) == []
+
+
+async def test_day_filter_matches_local_midnights(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    tech = await repo.add_technician(
+        Technician(
+            name="Ada",
+            max_jobs=5,
+            skills=frozenset({"x"}),
+            shift_start=time(0, 5),
+            shift_end=time(23, 55),
+        )
+    )
+    pending = await repo.add_job(Job(title="queue", skill="x"))
+    late = Job(title="23:30", skill="x", duration_min=20)
+    early_next = Job(title="00:30 next day", skill="x", duration_min=20)
+    for job in (late, early_next):
+        await repo.add_job(job)
+    tech.take(late, at(23, 30), [])
+    await repo.update_job(late)
+    tech.take(early_next, at(23, 30) + timedelta(hours=1), [late])
+    await repo.update_job(early_next)
+    await repo.commit()
+
+    listed = await repo.list_jobs(day=day_bounds(DAY))
+    assert {j.title for j in listed} == {pending.title, late.title}

@@ -71,7 +71,7 @@ the root so probes never depend on an API version.
 | POST   | `/v1/technicians`               | `{name, max_jobs, skills[], shift_start?, shift_end?, home_lat?, home_lng?}` |
 | GET    | `/v1/technicians`               | includes current `load`; paginated              |
 | POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_*?, notes?}` |
-| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated                               |
+| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |
 | GET    | `/v1/jobs/{id}/events`          | audit trail: status and schedule changes + actor |
 | POST   | `/v1/jobs/{id}/dispatch`        | synchronous; whoever can start it first          |
 | POST   | `/v1/jobs/{id}/assign`          | `{technician_id, scheduled_start}`; place or move by hand, every rule re-checked |

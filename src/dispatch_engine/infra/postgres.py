@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, Select, delete, func, or_, select, tuple_
+from sqlalchemy import CursorResult, Select, and_, delete, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -208,8 +208,20 @@ class PostgresRepository:
         row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
         return _job_to_domain(row) if row else None
 
-    async def list_jobs(self, limit: int | None = None, after: Keyset | None = None) -> list[Job]:
+    async def list_jobs(
+        self,
+        limit: int | None = None,
+        after: Keyset | None = None,
+        day: tuple[datetime, datetime] | None = None,
+    ) -> list[Job]:
         stmt = select(JobRow).order_by(JobRow.created_at, JobRow.id)
+        if day is not None:
+            stmt = stmt.where(
+                or_(
+                    JobRow.status == JobStatus.PENDING.value,
+                    and_(JobRow.scheduled_start >= day[0], JobRow.scheduled_start < day[1]),
+                )
+            )
         if after is not None:
             stmt = stmt.where(tuple_(JobRow.created_at, JobRow.id) > after)
         if limit is not None:

@@ -34,6 +34,12 @@ def _clock(moment: datetime) -> str:
     return moment.astimezone(OPERATING_TZ).strftime("%H:%M")
 
 
+def day_bounds(day: date) -> tuple[datetime, datetime]:
+    """Local midnight to the next local midnight, as aware datetimes."""
+    start = datetime.combine(day, datetime.min.time(), OPERATING_TZ)
+    return start, datetime.combine(day + timedelta(days=1), datetime.min.time(), OPERATING_TZ)
+
+
 def shift_bounds(technician: Technician, day: date) -> tuple[datetime, datetime]:
     return (
         datetime.combine(day, technician.shift_start, OPERATING_TZ),
