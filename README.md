@@ -187,9 +187,10 @@ account, or per API key by hash; atomic Lua script): 120 tokens of burst,
 refilled at 60 per minute. Sign-in has its own, tighter bucket per client
 address (10, then one a minute). An empty bucket answers `429` with a
 `Retry-After` header (seconds). If Redis is
-unreachable the request is allowed and a warning is logged (fail-open) — a
-broker outage already pauses batch dispatch, and it must not take the whole
-API with it.
+unreachable, each API process keeps counting the same buckets in its own memory
+until Redis is back (and logs a warning): limits get looser by the number of
+processes but never disappear, sign-in included, and a broker outage, which
+already pauses batch dispatch, does not take the whole API with it.
 
 ### Audit trail
 
@@ -254,14 +255,21 @@ day (40 jobs, 8 technicians):
 | Greedy, one at a time    | 35          | 1051 min, 332 km |
 | Optimizer (VRPTW)        | 37          | 561 min, 174 km |
 
+## Deploy
+
+One small server runs everything with Docker Compose: `docker-compose.prod.yml`
+on top of the development file adds the UI and Caddy (HTTPS, one origin for the
+UI and the API) and publishes nothing but ports 80/443. Step by step, with cost
+and teardown: [docs/deploy.md](docs/deploy.md).
+
 ## Known limits
 
 - **Redis is a single instance (SPOF).** If it goes down, `POST /dispatch-runs`
   fails and the worker idles; already-recorded runs are safe because Postgres is
   the source of truth (Redis is transport only). Redis Sentinel (1 replica +
-  3 sentinels, quorum 2) is the standard fix and is deliberately deferred until
-  a real production deployment; it is not worth the operational surface for a
-  local/portfolio stack.
+  3 sentinels, quorum 2) is the standard fix; the public demo runs on one
+  server, where it would add operational surface without removing the server
+  itself as the single point of failure. It becomes worth it with a pilot.
 - **Accounts are local, one organisation.** No SSO/OAuth, no password reset by
   email, no multi-tenancy: a pilot company's handful of dispatchers and
   technicians is created by an operator. The machine API key is a single

@@ -159,6 +159,11 @@ def test_cross_site_writes_with_the_cookie_are_refused(signed_in_as, crew: dict[
         == 200
     )
     assert c.get(url.rsplit("/", 1)[0], headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+    # An older browser (no Fetch Metadata) on the deployed site itself: its own host.
+    assert (
+        c.post(url, json={"to": "on_site"}, headers={"Origin": "https://testserver"}).status_code
+        == 200
+    )
 
 
 def test_sign_in_from_another_site_is_refused(browser: TestClient) -> None:

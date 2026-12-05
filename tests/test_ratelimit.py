@@ -18,7 +18,7 @@ from dispatch_engine.api.ratelimit import login_rate_limit
 from dispatch_engine.infra.accounts import InMemoryAccountStore
 from dispatch_engine.infra.memory import InMemoryRepository
 from dispatch_engine.infra.queue import REDIS_URL
-from dispatch_engine.infra.ratelimit import CAPACITY, RedisTokenBucket
+from dispatch_engine.infra.ratelimit import CAPACITY, LocalTokenBucket, RedisTokenBucket
 
 from .conftest import FakeQueue
 
@@ -67,13 +67,33 @@ def test_bucket_empties_into_429_with_retry_after(monkeypatch: pytest.MonkeyPatc
         assert client.get("/health").status_code == 200  # root endpoints are not limited
 
 
-def test_redis_outage_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_redis_outage_falls_back_to_a_limit_in_the_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client, _ = _limited_client(monkeypatch)
     client.app.state.rate_limiter = RedisTokenBucket(  # type: ignore[attr-defined]
-        Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
+        Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2),
+        capacity=2,
+        refill_per_minute=1,
     )
     with client:
-        assert client.get("/v1/jobs").status_code == 200  # allowed, with a warning logged
+        statuses = [client.get("/v1/jobs").status_code for _ in range(3)]
+        assert statuses == [200, 200, 429]  # served, but not unlimited
+
+
+def test_local_bucket_refills_and_forgets_idle_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    bucket = LocalTokenBucket(capacity=2, refill_per_minute=60, clock=lambda: now[0])
+    assert [bucket.take("a").allowed for _ in range(3)] == [True, True, False]
+    assert bucket.take("a").retry_after == 1
+    now[0] += 1
+    assert bucket.take("a").allowed
+    assert bucket.take("b").allowed  # every caller has its own bucket
+
+    monkeypatch.setattr("dispatch_engine.infra.ratelimit.LOCAL_BUCKETS_BEFORE_PRUNING", 1)
+    now[0] += 10  # long enough for both buckets to be full again
+    bucket.take("c")
+    assert set(bucket._buckets) == {"c"}  # memory stays bounded by recent callers
 
 
 def test_sign_in_attempts_are_limited_per_address(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,0 +1,24 @@
+# The only public entry point. Caddy obtains and renews the HTTPS certificate
+# for SITE_ADDRESS and redirects HTTP to HTTPS.
+#
+# The API (/v1, its probes and docs) and the UI share this one origin, so the
+# session cookie is first-party in every browser, Safari and iOS included.
+# Server-Sent Events pass through unbuffered (Caddy flushes text/event-stream).
+{$SITE_ADDRESS} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	@api path /v1/* /health /ready /docs /openapi.json
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy ui:3000
+	}
+}

@@ -4,28 +4,23 @@
   authentication so only known callers spend tokens;
 - sign-in: per client address, much tighter, to slow password guessing.
 
-If Redis is down the request is allowed and a warning is logged (fail-open): the
-broker being unavailable already stops batch dispatch, and taking the whole API
-down with it would turn one outage into two.
+If Redis is down each API process limits on its own until it is back (see
+infra/ratelimit.py): never unlimited, never an outage of its own.
+
+The client address is the proxy's view of it: in production uvicorn trusts the
+X-Forwarded-For header Caddy sets (FORWARDED_ALLOW_IPS, docker-compose.prod.yml),
+otherwise every visitor would share the proxy's single sign-in bucket.
 """
 
-import structlog
 from fastapi import HTTPException, Request, status
-from redis.exceptions import RedisError
 
 from dispatch_engine.infra.ratelimit import RedisTokenBucket
 
 from .security import CurrentPrincipal
 
-log = structlog.get_logger(__name__)
-
 
 async def _spend(limiter: RedisTokenBucket, caller: str) -> None:
-    try:
-        decision = await limiter.take(caller)
-    except RedisError as exc:
-        log.warning("rate limiter unavailable, allowing request", error=str(exc))
-        return
+    decision = await limiter.take(caller)
     if not decision.allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

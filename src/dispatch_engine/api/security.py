@@ -20,6 +20,7 @@ import hmac
 import os
 from dataclasses import dataclass
 from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, Security, status
@@ -32,8 +33,8 @@ SESSION_COOKIE = "__Host-dispatch_session"
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 session_cookie = APIKeyCookie(name=SESSION_COOKIE, auto_error=False)
 
-# Origins whose pages may send cookie-authenticated writes (besides same-origin
-# requests, which browsers label with Sec-Fetch-Site).
+# Local dev servers whose pages may send cookie-authenticated writes. A deployed
+# UI is served from the API's own host, which needs no entry (see _same_origin).
 TRUSTED_ORIGINS = frozenset(
     {"http://localhost:5173", "http://localhost:8080", "http://localhost:3000"}
 )
@@ -70,7 +71,10 @@ def _same_origin(request: Request) -> bool:
     if site is not None:
         return site == "same-origin"
     origin = request.headers.get("origin")
-    return origin is None or origin in TRUSTED_ORIGINS  # no Origin: not a browser
+    if origin is None:
+        return True  # not a browser
+    # Browsers without Fetch Metadata still send Origin: a page on this host is ours.
+    return origin in TRUSTED_ORIGINS or urlsplit(origin).netloc == request.headers.get("host")
 
 
 async def current_principal(

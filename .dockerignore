@@ -1,21 +1,12 @@
-.git
-.github
-.venv
-venv
+# The build context is only what the image needs. Everything else (local env
+# files, the nested UI checkout, tests, anything untracked) never leaves this
+# machine, which matters when the image is built on a remote Docker host.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!alembic.ini
+!src
+!migrations
 **/__pycache__
 **/*.pyc
-.pytest_cache
-.ruff_cache
-.mypy_cache
-.coverage
-htmlcov
-*.egg-info
-.env
-.env.example
-CLAUDE.md
-dispatch-helper-ui
-docker
-docker-compose.yml
-Dockerfile
-.dockerignore
-tests

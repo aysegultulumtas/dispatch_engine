@@ -1,0 +1,70 @@
+# Production overlay for a single server, everything behind Caddy:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d --build --wait
+#
+# Only Caddy publishes ports (80/443). Postgres, Redis and the API are reachable
+# on the compose network alone. Secrets come from .env.prod, which is never
+# committed (.env.prod.example lists what it needs). See docs/deploy.md.
+
+x-secrets: &secrets
+  DATABASE_URL: postgresql+asyncpg://dispatch:${POSTGRES_PASSWORD:?set in .env.prod}@postgres:5432/dispatch
+  API_KEY: ${API_KEY:?set in .env.prod}
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env.prod}
+    ports: !reset []
+    volumes: !override
+      - pgdata:/var/lib/postgresql/data  # no test database here
+
+  redis:
+    ports: !reset []
+
+  migrate:
+    environment: *secrets
+
+  api:
+    ports: !reset []
+    environment:
+      <<: *secrets
+      # Caddy is the only way in, so uvicorn may trust the X-Forwarded-For it
+      # sets: sign-in limits then key on the visitor, not on the proxy.
+      FORWARDED_ALLOW_IPS: "*"
+
+  worker:
+    environment: *secrets
+
+  ui:
+    build: ./dispatch-helper-ui
+    image: dispatch-helper-ui
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/login"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  caddy:
+    build: ./deploy/caddy
+    image: dispatch-caddy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set in .env.prod}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data  # certificates: keep them across restarts
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      ui:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

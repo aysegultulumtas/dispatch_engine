@@ -11,6 +11,7 @@ htmlcov/
 build/
 dist/
 .env
+.env.prod
 CLAUDE.md
 
 # Separate repo (Lovable-generated frontend) checked out inside this folder.
