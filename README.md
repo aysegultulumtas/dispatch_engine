@@ -194,8 +194,8 @@ already pauses batch dispatch, does not take the whole API with it.
 
 ### Audit trail
 
-Every job status change (`pending→assigned`, `assigned→completed`) is appended
-to `job_events` with the actor that caused it: `api` for a request,
+Every job's creation, status change (`pending→assigned`, `assigned→completed`),
+reschedule and note is appended to `job_events` with the actor that caused it: `api` for a request,
 `worker:<run_id>` for a batch run, or the signed-in person's email (`api-key` for the machine key). `GET /v1/jobs/{id}/events` returns them
 oldest first. Rows are never updated or deleted. There is no DELETE endpoint,
 so there is no soft-delete either.

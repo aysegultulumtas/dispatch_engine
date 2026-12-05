@@ -259,6 +259,20 @@ class PostgresRepository:
         row = JobRow(id=job.id, created_at=job.created_at)
         _write_job(row, job)
         self._session.add(row)
+        await self._session.flush()  # the job row before the event that references it
+        # An event like any other change, so the live feed announces new jobs too.
+        self._session.add(
+            JobEventRow(
+                job_id=job.id,
+                kind=JobEventKind.CREATED.value,
+                from_status=job.status.value,
+                to_status=job.status.value,
+                technician_id=job.technician_id,
+                scheduled_start=job.scheduled_start,
+                actor=self._actor,
+                created_at=datetime.now(UTC),
+            )
+        )
         await self._session.flush()
         return job
 

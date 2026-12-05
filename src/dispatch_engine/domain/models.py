@@ -141,6 +141,7 @@ class Job:
 
 
 class JobEventKind(StrEnum):
+    CREATED = "created"  # the job entered the system; from_status == to_status
     STATUS_CHANGED = "status_changed"
     RESCHEDULED = "rescheduled"  # same status, new technician and/or start time
     NOTE_ADDED = "note_added"  # a remark from the field or the office; status unchanged

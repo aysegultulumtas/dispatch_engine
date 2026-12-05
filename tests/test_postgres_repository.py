@@ -253,6 +253,7 @@ async def test_update_job_appends_an_event_per_status_or_schedule_change(
 
     events = await repo.list_job_events(job.id)
     assert [(e.kind, e.from_status, e.to_status, e.scheduled_start) for e in events] == [
+        (JobEventKind.CREATED, JobStatus.PENDING, JobStatus.PENDING, None),
         (JobEventKind.STATUS_CHANGED, JobStatus.PENDING, JobStatus.ASSIGNED, at(9)),
         (JobEventKind.RESCHEDULED, JobStatus.ASSIGNED, JobStatus.ASSIGNED, at(11)),
         (JobEventKind.STATUS_CHANGED, JobStatus.ASSIGNED, JobStatus.COMPLETED, at(11)),
@@ -401,10 +402,11 @@ async def test_audit_names_the_caller_and_keeps_notes(session: AsyncSession) -> 
 
     events = await PostgresRepository(session, actor="test").list_job_events(job.id)
     assert [(e.kind, e.actor, e.note) for e in events] == [
+        (JobEventKind.CREATED, "test", None),
         (JobEventKind.STATUS_CHANGED, "api-key", None),
         (JobEventKind.NOTE_ADDED, "api-key", "gate code 4512"),
     ]
-    assert events[0].seq < events[1].seq
+    assert events[0].seq < events[1].seq < events[2].seq
 
 
 async def test_run_report_and_legs_round_trip(session: AsyncSession) -> None:

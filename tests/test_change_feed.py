@@ -56,35 +56,46 @@ async def _world() -> tuple[InMemoryRepository, Technician, Technician, Job, Job
     repo = InMemoryRepository()
     ada = await repo.add_technician(Technician("Ada", 5, frozenset({"x"})))
     bob = await repo.add_technician(Technician("Bob", 5, frozenset({"x"})))
-    mine = await repo.add_job(Job("Ada's", "x"))
-    theirs = await repo.add_job(Job("Bob's", "x"))
+    mine = await repo.add_job(Job("Ada's", "x"))  # seq 1: created
+    theirs = await repo.add_job(Job("Bob's", "x"))  # seq 2: created
     ada.take(mine, NINE, [])
-    await repo.update_job(mine)  # seq 1
+    await repo.update_job(mine)  # seq 3
     bob.take(theirs, NINE, [])
-    await repo.update_job(theirs)  # seq 2
+    await repo.update_job(theirs)  # seq 4
     return repo, ada, bob, mine, theirs
 
 
 def test_resumes_after_the_last_event_the_client_saw() -> None:
     async def scenario() -> list[dict[str, Any]]:
         repo, *_ = await _world()
-        return _frames(await _drain(repo, _staff(), cursor=1))
+        return _frames(await _drain(repo, _staff(), cursor=3))
 
     frames = asyncio.run(scenario())
-    assert [(f["frame_id"], f["seq"], f["to_status"]) for f in frames] == [(2, 2, "assigned")]
+    assert [(f["frame_id"], f["seq"], f["to_status"]) for f in frames] == [(4, 4, "assigned")]
+
+
+def test_staff_hear_about_new_jobs() -> None:
+    async def scenario() -> list[dict[str, Any]]:
+        repo, *_ = await _world()
+        await repo.add_job(Job("Walk-in", "x"))  # seq 5
+        return _frames(await _drain(repo, _staff(), cursor=4))
+
+    frames = asyncio.run(scenario())
+    assert [(f["seq"], f["kind"], f["to_status"]) for f in frames] == [(5, "created", "pending")]
 
 
 def test_technician_sees_their_jobs_including_one_taken_away() -> None:
     async def scenario() -> list[dict[str, Any]]:
         repo, ada, bob, mine, theirs = await _world()
-        bob.take(mine, NINE + timedelta(hours=3), [theirs])  # moved from Ada to Bob: seq 3
+        bob.take(mine, NINE + timedelta(hours=3), [theirs])  # moved from Ada to Bob: seq 5
         await repo.update_job(mine)
-        theirs.transition_to(JobStatus.EN_ROUTE)  # Bob's own business: seq 4
+        theirs.transition_to(JobStatus.EN_ROUTE)  # Bob's own business: seq 6
         await repo.update_job(theirs)
         return _frames(await _drain(repo, _technician(ada), cursor=0))
 
     frames = asyncio.run(scenario())
-    assert [(f["seq"], f["kind"]) for f in frames] == [(1, "status_changed"), (3, "rescheduled")]
+    # Not the creations either: an unassigned job is nobody's yet.
+    assert [(f["seq"], f["kind"]) for f in frames] == [(3, "status_changed"), (5, "rescheduled")]
     assert frames[-1]["from_technician_id"] != frames[-1]["technician_id"]
 
 
@@ -100,7 +111,7 @@ def test_endpoint_streams_new_changes_with_ids(
             "technician_id": tech.json()["id"],
             "scheduled_start": datetime.combine(start, time(9), OPERATING_TZ).isoformat(),
         },
-    )  # seq 1, before the stream opens: a fresh screen does not replay it
+    )  # seq 1 (created) and 2, before the stream opens: a fresh screen does not replay them
 
     with client.stream("GET", "/v1/events/stream") as r:
         assert r.status_code == 200
@@ -112,8 +123,9 @@ def test_endpoint_streams_new_changes_with_ids(
 
     with client.stream("GET", "/v1/events/stream", headers={"Last-Event-ID": "0"}) as r:
         replay = _frames("".join(r.iter_text()))
-    assert [(f["frame_id"], f["job_id"], f["to_status"]) for f in replay] == [
-        (1, job["id"], "assigned")
+    assert [(f["frame_id"], f["job_id"], f["kind"]) for f in replay] == [
+        (1, job["id"], "created"),
+        (2, job["id"], "status_changed"),
     ]
 
 
@@ -122,7 +134,7 @@ def test_a_quiet_stream_sends_visible_pings(monkeypatch: pytest.MonkeyPatch) -> 
 
     async def scenario() -> str:
         repo, *_ = await _world()
-        return await _drain(repo, _staff(), cursor=2)  # nothing new after seq 2
+        return await _drain(repo, _staff(), cursor=4)  # nothing new after seq 4
 
     raw = asyncio.run(scenario())
     assert "event: ping\ndata: {}" in raw  # a named event, so page script can see it
@@ -138,6 +150,6 @@ def test_after_resumes_a_new_stream(client: TestClient, repo: InMemoryRepository
             await repo.update_job(job)
 
     asyncio.run(seed())
-    with client.stream("GET", "/v1/events/stream?after=1") as r:
+    with client.stream("GET", "/v1/events/stream?after=3") as r:  # a: 1, 2; b: 3, 4
         frames = _frames("".join(r.iter_text()))
-    assert [f["frame_id"] for f in frames] == [2]
+    assert [f["frame_id"] for f in frames] == [4]

@@ -87,7 +87,7 @@ class JobRow(TimestampedRow, Base):
 
 
 class JobEventRow(Base):
-    """Append-only: written by PostgresRepository.update_job on a change, never updated.
+    """Append-only: written when a job is created, changed or noted, never updated.
     `seq` totally orders every change ever made: it is the live feed's cursor."""
 
     __tablename__ = "job_events"

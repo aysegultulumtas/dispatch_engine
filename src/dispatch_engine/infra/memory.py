@@ -76,6 +76,18 @@ class InMemoryRepository:
     async def add_job(self, job: Job) -> Job:
         self._jobs[job.id] = job
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
+        self._job_events.append(
+            JobEvent(
+                job_id=job.id,
+                kind=JobEventKind.CREATED,
+                from_status=job.status,
+                to_status=job.status,
+                technician_id=job.technician_id,
+                scheduled_start=job.scheduled_start,
+                actor=self._actor,
+                seq=len(self._job_events) + 1,
+            )
+        )
         return job
 
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None:
