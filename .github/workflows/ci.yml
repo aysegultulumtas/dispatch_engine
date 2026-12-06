@@ -91,3 +91,26 @@ jobs:
         run: docker compose logs
       - if: always()
         run: docker compose down --volumes
+
+  deploy:
+    # Push to main, CI green: the demo server checks out this exact commit and
+    # rebuilds (deploy/deploy.sh, reached with an SSH key that can run nothing
+    # else). Skipped until the DEPLOY_* secrets exist; see docs/deploy.md.
+    needs: [lint, test, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    steps:
+      - if: env.DEPLOY_HOST == ''
+        run: echo "No DEPLOY_HOST secret, so nothing to deploy to."
+      - if: env.DEPLOY_HOST != ''
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          echo "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy "$DEPLOY_HOST" "backend $GITHUB_SHA"
