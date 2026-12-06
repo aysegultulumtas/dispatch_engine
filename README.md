@@ -198,8 +198,11 @@ required.
 
 One small server runs everything with Docker Compose: `docker-compose.prod.yml`
 on top of the development file adds the UI and Caddy (HTTPS, one origin for the
-UI and the API) and publishes nothing but ports 80/443. Step by step, with cost
-and teardown: [docs/deploy.md](docs/deploy.md).
+UI and the API) and publishes nothing but ports 80/443. Every commit on `main`
+that passes CI, in either repository, is deployed by GitHub Actions over an SSH
+key the server restricts to one script, which checks out exactly the tested
+commit and never an older one. Step by step, from an Oracle Cloud Always Free
+instance to teardown: [docs/deploy.md](docs/deploy.md).
 
 ## API reference
 
