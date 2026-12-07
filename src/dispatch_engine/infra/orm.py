@@ -88,7 +88,8 @@ class JobRow(TimestampedRow, Base):
 
 class JobEventRow(Base):
     """Append-only: written when a job is created, changed or noted, never updated.
-    `seq` totally orders every change ever made: it is the live feed's cursor."""
+    `seq` totally orders every change ever made, in commit order (writers take
+    PostgresRepository.lock_writes first): it is the live feed's cursor."""
 
     __tablename__ = "job_events"
 

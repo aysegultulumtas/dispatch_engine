@@ -5,7 +5,9 @@ Unit of work: add_*/update_* stage changes; nothing is durable until commit().
 A use case that reads with for_update=True holds those rows until it commits, so
 two requests can never both decide on the same technician's free time. Lock
 order is always technicians before jobs, which rules out deadlocks between
-requests and the batch worker.
+requests and the batch worker. PostgresRepository also queues every writing
+transaction behind one lock taken before those (see its lock_writes), so the
+live feed's seq order is commit order.
 """
 
 from datetime import datetime

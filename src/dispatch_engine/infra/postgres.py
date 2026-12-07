@@ -12,7 +12,7 @@ from uuid import UUID
 
 from sqlalchemy import CursorResult, Select, and_, delete, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import SessionTransaction, selectinload
 
 from dispatch_engine.domain import (
     OPEN_STATUSES,
@@ -38,6 +38,8 @@ from .repository import Keyset
 _FINISHED = (DispatchRunStatus.SUCCEEDED.value, DispatchRunStatus.FAILED.value)
 _OPEN = [s.value for s in OPEN_STATUSES]
 _FRESH = {"populate_existing": True}
+# Arbitrary key for PostgresRepository.lock_writes; no other advisory lock exists here.
+_WRITE_LOCK = 7_310_001
 
 
 def _technician_to_domain(row: TechnicianRow) -> Technician:
@@ -216,11 +218,32 @@ class PostgresRepository:
     def __init__(self, session: AsyncSession, actor: str) -> None:
         self._session = session
         self._actor = actor
+        self._write_locked: SessionTransaction | None = None
 
     async def commit(self) -> None:
         await self._session.commit()
 
+    async def lock_writes(self) -> None:
+        """Queue this transaction behind any other that changes jobs or technicians,
+        until it commits or rolls back.
+
+        job_events.seq is drawn when an event row is inserted, not when its
+        transaction commits. With two writers in flight the later seq could commit
+        first, and a live feed that moved its cursor past it would never see the
+        earlier one. One writer at a time makes seq order commit order.
+
+        Every for_update read and every write below takes it first, before the
+        transaction's first row lock, so a writer waiting here holds no row that
+        the lock's holder needs: no deadlock. At real write contention the next
+        step is reading behind pg_snapshot_xmin with an (xid8, seq) cursor."""
+        transaction = self._session.sync_session.get_transaction()
+        if transaction is not None and transaction is self._write_locked:
+            return
+        await self._session.execute(select(func.pg_advisory_xact_lock(_WRITE_LOCK)))
+        self._write_locked = self._session.sync_session.get_transaction()
+
     async def add_technician(self, technician: Technician) -> Technician:
+        await self.lock_writes()
         row = TechnicianRow(id=technician.id, created_at=technician.created_at)
         _write_technician(row, technician)
         self._session.add(row)
@@ -232,6 +255,7 @@ class PostgresRepository:
     ) -> Technician | None:
         stmt = _technicians().where(TechnicianRow.id == technician_id)
         if for_update:
+            await self.lock_writes()
             stmt = stmt.with_for_update(of=TechnicianRow)
         row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
         return _technician_to_domain(row) if row else None
@@ -245,17 +269,20 @@ class PostgresRepository:
         if limit is not None:
             stmt = stmt.limit(limit)
         if for_update:
+            await self.lock_writes()
             stmt = stmt.with_for_update(of=TechnicianRow)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_technician_to_domain(row) for row in rows]
 
     async def update_technician(self, technician: Technician) -> None:
+        await self.lock_writes()
         row = await self._session.get(TechnicianRow, technician.id)
         if row is None:
             raise ValueError(f"technician {technician.id} not found")
         _write_technician(row, technician)
 
     async def add_job(self, job: Job) -> Job:
+        await self.lock_writes()
         row = JobRow(id=job.id, created_at=job.created_at)
         _write_job(row, job)
         self._session.add(row)
@@ -279,6 +306,7 @@ class PostgresRepository:
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None:
         stmt = select(JobRow).where(JobRow.id == job_id)
         if for_update:
+            await self.lock_writes()
             stmt = stmt.with_for_update()
         row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
         return _job_to_domain(row) if row else None
@@ -315,6 +343,7 @@ class PostgresRepository:
         return [_job_to_domain(row) for row in rows]
 
     async def update_job(self, job: Job) -> None:
+        await self.lock_writes()
         row = await self._session.get(JobRow, job.id)
         if row is None:
             raise ValueError(f"job {job.id} not found")
@@ -348,6 +377,7 @@ class PostgresRepository:
         return [_job_event_to_domain(row) for row in rows]
 
     async def add_note(self, job: Job, text: str) -> JobEvent:
+        await self.lock_writes()
         row = JobEventRow(
             job_id=job.id,
             kind=JobEventKind.NOTE_ADDED.value,

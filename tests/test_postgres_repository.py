@@ -10,7 +10,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, time, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -342,6 +342,51 @@ async def test_change_feed_orders_by_seq_and_scopes_to_a_technician(session: Asy
         (job.id, ada.id, bob.id),
     ]
     assert await repo.list_job_events_after(everything[-1].seq, 10) == []
+
+
+async def test_change_feed_misses_no_event_when_writers_commit_out_of_order(
+    session: AsyncSession,
+) -> None:
+    """seq is drawn when the event row is inserted, not when its transaction
+    commits. If a later writer could commit first, a feed that had moved its
+    cursor past the later seq would never see the earlier one."""
+    repo = PostgresRepository(session, actor="test")
+    first = await repo.add_job(Job(title="First", skill="x"))
+    second = await repo.add_job(Job(title="Second", skill="x"))
+    await repo.commit()
+    feed = PostgresRepository(session, actor="feed")
+    cursor = await feed.latest_job_event_seq()
+    await feed.commit()
+
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def cancel(repo: PostgresRepository, job_id: UUID) -> None:
+        job = await repo.get_job(job_id, for_update=True)
+        assert job is not None
+        job.transition_to(JobStatus.CANCELLED)
+        await repo.update_job(job)
+
+    async with maker() as early_session:
+        early = PostgresRepository(early_session, actor="early")
+        await cancel(early, first.id)
+        await early_session.flush()  # its event now holds the lower seq, uncommitted
+
+        async def later_writer() -> None:
+            async with maker() as later_session:
+                later = PostgresRepository(later_session, actor="later")
+                await cancel(later, second.id)
+                await later.commit()
+
+        later_done = asyncio.create_task(later_writer())
+        await asyncio.wait({later_done}, timeout=0.5)  # let it commit first, if it can
+        seen = await feed.list_job_events_after(cursor, 10)
+        await feed.commit()
+        cursor = max((e.seq for e in seen), default=cursor)
+        await early.commit()
+        await later_done
+
+    seen += await feed.list_job_events_after(cursor, 10)
+    assert sorted(e.job_id for e in seen) == sorted([first.id, second.id])
 
 
 async def test_day_filter_matches_local_midnights(session: AsyncSession) -> None:

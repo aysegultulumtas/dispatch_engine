@@ -124,7 +124,7 @@ worker/   batch dispatch runs, hourly maintenance sweep, daily demo reset
 
 ## Quality
 
-- **Backend:** 168 tests, run in CI against real PostgreSQL and Redis
+- **Backend:** 169 tests, run in CI against real PostgreSQL and Redis
   (concurrency, sessions, idempotency, optimizer invariants on random
   scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
 - **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
@@ -314,7 +314,10 @@ to jobs that are, or just were, theirs. A quiet stream sends `event: ping`
 every 15 s, a named event rather than a comment so page script can notice a
 connection a proxy left hanging. The feed polls Postgres once a second and
 gives its pooled connection back between polls; the UI falls back to polling
-the lists while the stream is down.
+the lists while the stream is down. Transactions that change jobs queue behind
+one transaction-scoped advisory lock, taken before their first row lock, so
+`seq` order is commit order: a cursor never steps past an event that another
+transaction is still writing.
 
 ### Rate limiting
 

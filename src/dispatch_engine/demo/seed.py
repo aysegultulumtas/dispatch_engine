@@ -195,9 +195,10 @@ _WIPE = (
 async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
     """Wipe all operational data (admins excepted) and load the demo day.
     Returns (technicians, jobs)."""
+    repo = PostgresRepository(session, actor="demo")
+    await repo.lock_writes()  # before the wipe takes its row locks
     for statement in _WIPE:
         await session.execute(text(statement))
-    repo = PostgresRepository(session, actor="demo")
     technicians, jobs = build_demo(day)
     for technician in technicians:
         await repo.add_technician(technician)

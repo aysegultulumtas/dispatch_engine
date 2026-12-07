@@ -13,7 +13,9 @@ client opens a new stream with `?after=<last seq>` (a fresh EventSource does
 not send Last-Event-ID) and still misses nothing.
 
 Postgres stays the source of truth and the transport is a 1 s poll on an
-indexed column: cheap at pilot scale, nothing new to operate. The request's
+indexed column: cheap at pilot scale, nothing new to operate. Writers commit in
+seq order (infra/postgres.py, lock_writes), so a cursor never steps past an
+event that is still being written. The request's
 database connection goes back to the pool between polls, so an idle screen
 does not pin one. LISTEN/NOTIFY is the next step if polling ever shows up.
 """
