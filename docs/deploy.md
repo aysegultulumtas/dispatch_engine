@@ -17,22 +17,25 @@ every browser (Safari and iOS included), and no CORS is involved.
 
 ## How a deploy works
 
-The server keeps a checkout of both repositories (the UI inside the backend's
-folder, as in development) and the only copy of `.env.prod`. When CI passes on
-`main`, the `deploy` job connects over SSH with a key that the server restricts
+CI builds the API and UI images and pushes them to `ghcr.io` tagged with the
+commit (the server is too small to build them). The server keeps a checkout of
+the backend repository (for the compose files and the script) and the only copy
+of `.env.prod`; the private UI repository is not cloned at all. When the image is
+pushed, the `deploy` job connects over SSH with a key that the server restricts
 to a single command, [`deploy/deploy.sh`](../deploy/deploy.sh), and passes the
-repository and the commit CI tested. The script checks that the commit is on
-`main` and not older than what already runs (CI runs can finish out of order),
-checks it out, rebuilds the images on the server and restarts what changed. A
-lock keeps the two repositories from deploying at the same time.
+repository and the commit CI tested. For the backend the script checks that the
+commit is on `main` and not older than what already runs, then checks it out;
+for both it records the tag in `.deploy.env`, pulls the images and restarts what
+changed. A lock keeps the two repositories from deploying at the same time.
 
 GitHub therefore holds no application secret: only a key that can do nothing
 but ask for a deploy.
 
 ## The server
 
-Any Ubuntu 24.04 machine, x86 or Arm, with at least 2 GB of memory. The stack
-uses about 0.5 GB when idle and briefly more while images build.
+Any Ubuntu 24.04 machine, x86 or Arm. The stack uses about 0.5 GB when idle, so
+2 GB is comfortable and 1 GB works with the swap below (images are pulled, not
+built, so nothing heavy runs on the server).
 
 ### Oracle Cloud Always Free (Arm, no cost)
 
@@ -41,8 +44,7 @@ uses about 0.5 GB when idle and briefly more while images build.
   instance whose CPU, network *and* memory use all stay under 20% for a week.
   A quiet demo is under 20% CPU and network, so the memory is what keeps it
   alive: about 0.5 GB of 2 GB in use is above the threshold, while the same
-  stack on 12 GB would look idle. Do not use the AMD micro shape (1/8 OCPU,
-  1 GB): it is too small to build the images.
+  stack on 12 GB would look idle.
 - **Image:** Canonical Ubuntu 24.04 (the Arm build is picked with the shape).
 - **Region:** Always Free resources live in the home region chosen at sign-up.
   If it answers "Out of host capacity", try the other availability domains, or
@@ -50,6 +52,13 @@ uses about 0.5 GB when idle and briefly more while images build.
 - **Network:** a public subnet and a public IPv4 address. In the subnet's
   security list, add ingress rules from `0.0.0.0/0` for TCP 80, TCP 443 and
   UDP 443. Oracle's Ubuntu images also have a host firewall; step 1 opens it.
+
+### Oracle Cloud Always Free (AMD micro, no cost)
+
+When the Arm shape has no capacity: `VM.Standard.E2.1.Micro` (1/8 OCPU, 1 GB),
+Canonical Ubuntu 24.04, same network settings. It is never reclaimed for being
+idle. With 1 GB, use a 4 GB swap file in step 1; expect the batch optimizer to
+be slow while it runs.
 
 ### Hetzner Cloud (about €6 a month)
 
@@ -63,7 +72,7 @@ and skip the Oracle-only steps.
 ssh ubuntu@203.0.113.10                  # your server's address
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker "$USER"
-# 2 GB of swap, so an image build never runs out of memory
+# swap (2G; 4G on a 1 GB machine), so a memory spike never kills a container
 sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
 sudo mkswap /swapfile && sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
@@ -85,21 +94,15 @@ Log out and back in, so the `docker` group applies.
 git clone https://github.com/aysegultulumtas/dispatch_engine.git ~/dispatch_engine
 ```
 
-The UI goes inside it as `dispatch-helper-ui`. A public repository clones the
-same way over HTTPS. A private one needs a read-only deploy key:
+Then let the server pull the images CI pushed. The backend package is public
+once you set it so (*GitHub → your profile → Packages → dispatch-engine →
+Package settings → Change visibility*). The UI image comes from a private
+repository, so its package stays private and the server signs in to read it,
+with a token that can only read packages (*GitHub → Settings → Developer
+settings → Personal access tokens (classic) → scope `read:packages`*):
 
 ```sh
-ssh-keygen -t ed25519 -N "" -f ~/.ssh/ui_repo -C dispatch-server
-cat ~/.ssh/ui_repo.pub
-```
-
-Add that line in GitHub under *dispatch-helper-ui → Settings → Deploy keys →
-Add deploy key* (leave write access off), then:
-
-```sh
-GIT_SSH_COMMAND="ssh -i ~/.ssh/ui_repo -o IdentitiesOnly=yes" \
-  git clone git@github.com:aysegultulumtas/dispatch-helper-ui.git ~/dispatch_engine/dispatch-helper-ui
-git -C ~/dispatch_engine/dispatch-helper-ui config core.sshCommand "ssh -i ~/.ssh/ui_repo -o IdentitiesOnly=yes"
+docker login ghcr.io -u aysegultulumtas      # paste the token when asked
 ```
 
 ## 3. Secrets
@@ -122,12 +125,12 @@ takes effect when the database volume is first created.
 ## 4. First start
 
 ```sh
-deploy/deploy.sh
+deploy/deploy.sh                         # pulls the images tagged `main`
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod \
   run --rm migrate python -m dispatch_engine.demo reset
 ```
 
-The first build takes a few minutes. The second command loads the demo day
+The first pull takes a minute or two. The second command loads the demo day
 once; from then on the worker reloads it every morning after 04:00 Istanbul
 time. Then:
 
@@ -169,7 +172,7 @@ rm ~/github-deploy ~/github-deploy.pub
 ```
 
 To try it, re-run the latest CI workflow on `main` (*Actions → CI → Re-run all
-jobs*): the `deploy` job ends with `running: backend <sha>, ui <sha>`. Until
+jobs*): the `deploy` job ends with `running: BACKEND_TAG=<sha> UI_TAG=<sha>`. Until
 the secrets exist the job only prints that there is nothing to deploy to.
 
 ## Operating it
@@ -202,8 +205,7 @@ The data goes with the server.
   limits are counted per API process meanwhile.
 - No backups: the demo reloads every day. A pilot would add volume backups or a
   nightly `pg_dump` to object storage.
-- Images build on the server itself, so a deploy takes a few minutes and the
-  server needs the swap above. A pilot would build in CI and push to a
-  registry.
-- On Oracle's Always Free tier, capacity is not guaranteed and an instance that
-  looks idle for a week may be reclaimed (see the sizing above).
+- The server pulls images from `ghcr.io`, so a deploy needs the registry to be
+  up and the UI package's read token not to expire.
+- On Oracle's Always Free tier, Arm capacity is not guaranteed and an Arm
+  instance that looks idle for a week may be reclaimed (see the sizing above).

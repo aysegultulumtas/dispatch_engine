@@ -20,3 +20,4 @@ dispatch-helper-ui/
 # kisisel notlar / AI promptlari - repoya girmez
 _private/
 *prompt*.md
+.deploy.env

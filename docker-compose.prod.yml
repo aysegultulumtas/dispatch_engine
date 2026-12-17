@@ -1,10 +1,16 @@
 # Production overlay for a single server, everything behind Caddy:
 #
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d --build --wait
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod up -d --wait
 #
+# The API and UI images are built by CI and pulled from ghcr.io (the server is
+# too small to build them); deploy/deploy.sh pins the tags in .deploy.env.
 # Only Caddy publishes ports (80/443). Postgres, Redis and the API are reachable
 # on the compose network alone. Secrets come from .env.prod, which is never
 # committed (.env.prod.example lists what it needs). See docs/deploy.md.
+
+x-backend: &backend
+  build: !reset null
+  image: ghcr.io/aysegultulumtas/dispatch-engine:${BACKEND_TAG:-main}
 
 x-secrets: &secrets
   DATABASE_URL: postgresql+asyncpg://dispatch:${POSTGRES_PASSWORD:?set in .env.prod}@postgres:5432/dispatch
@@ -22,9 +28,11 @@ services:
     ports: !reset []
 
   migrate:
+    <<: *backend
     environment: *secrets
 
   api:
+    <<: *backend
     ports: !reset []
     environment:
       <<: *secrets
@@ -33,11 +41,11 @@ services:
       FORWARDED_ALLOW_IPS: "*"
 
   worker:
+    <<: *backend
     environment: *secrets
 
   ui:
-    build: ./dispatch-helper-ui
-    image: dispatch-helper-ui
+    image: ghcr.io/aysegultulumtas/dispatch-helper-ui:${UI_TAG:-main}
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/login"]
       interval: 10s
