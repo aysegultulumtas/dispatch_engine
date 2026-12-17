@@ -8,8 +8,9 @@ books the waiting jobs and explains every booking. Technicians run their day
 from their phone.
 
 This repository is the backend: a FastAPI modular monolith with PostgreSQL, a
-Redis/RQ worker and OR-Tools. The web app lives in
-[dispatch-helper-ui](https://github.com/aysegultulumtas/dispatch-helper-ui).
+Redis/RQ worker and OR-Tools. The web app is a separate, private repository
+(dispatch-helper-ui; the live demo below runs it, and access to the code is
+available on request).
 
 **Live demo: <https://140-86-208-183.sslip.io>**. The sign-in page lists the demo accounts. The demo day reloads every morning, and every visitor shares the same accounts.
 
@@ -143,9 +144,8 @@ docker compose run --rm migrate python -m dispatch_engine.demo reset   # demo da
 ```
 
 This starts PostgreSQL, Redis, migrations, the API on <http://localhost:8000>
-(interactive docs at `/docs`) and the worker. For the web app, clone
-[dispatch-helper-ui](https://github.com/aysegultulumtas/dispatch-helper-ui)
-into `dispatch-helper-ui/` and run `npm install && npm run dev`, then open
+(interactive docs at `/docs`) and the worker. For the web app (a private repository, so this step needs access),
+clone dispatch-helper-ui into `dispatch-helper-ui/` and run `npm install && npm run dev`, then open
 <http://localhost:8080>. The sign-in page lists the demo accounts:
 
 | Role       | Email                                                      | Password          |
