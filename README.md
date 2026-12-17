@@ -11,6 +11,8 @@ This repository is the backend: a FastAPI modular monolith with PostgreSQL, a
 Redis/RQ worker and OR-Tools. The web app lives in
 [dispatch-helper-ui](https://github.com/aysegultulumtas/dispatch-helper-ui).
 
+**Live demo: <https://140-86-208-183.sslip.io>**. The sign-in page lists the demo accounts. The demo day reloads every morning, and every visitor shares the same accounts.
+
 ![Dispatcher board: unassigned queue on the left, one timeline row per technician](docs/images/board.png)
 
 ## What it does
