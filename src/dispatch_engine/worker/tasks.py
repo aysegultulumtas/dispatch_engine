@@ -76,9 +76,12 @@ async def _run_dispatch(run_id: str) -> None:
             log.info("dispatch run skipped", reason="unknown or already finished")
             return  # idempotent: unknown run, or already terminal — nothing to do
 
-        run.start()
-        await repo.update_dispatch_run(run)
-        await repo.commit()
+        # RUNNING on entry means an earlier attempt hit a transient error and RQ
+        # is retrying it (see the except branch): carry on instead of starting over.
+        if run.status is DispatchRunStatus.QUEUED:
+            run.start()
+            await repo.update_dispatch_run(run)
+            await repo.commit()
 
         try:
             now = datetime.now(UTC)
@@ -105,15 +108,19 @@ async def _run_dispatch(run_id: str) -> None:
             )
         except Exception as exc:
             await session.rollback()  # nothing from a half-applied plan survives
+            rq_job = get_current_job()
+            retryable = isinstance(exc, _RETRYABLE)
+            if retryable and rq_job is not None and (rq_job.retries_left or 0) > 0:
+                # RQ runs this again, and a run closed as failed would make that
+                # attempt a no-op. Leave it running; the next attempt resumes it.
+                log.warning("dispatch run hit a transient error, retrying", error=str(exc))
+                raise
             run.fail(str(exc))
             await repo.update_dispatch_run(run)
             await repo.commit()
-            retryable = isinstance(exc, _RETRYABLE)
             log.exception("dispatch run failed", retryable=retryable)
-            if not retryable:
-                rq_job = get_current_job()
-                if rq_job is not None:
-                    rq_job.retries_left = 0
+            if rq_job is not None:
+                rq_job.retries_left = 0  # final: a logic error is never worth a retry
             raise
 
 

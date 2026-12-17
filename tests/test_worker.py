@@ -11,6 +11,8 @@ asyncio.run() call instead of an async test + fixture."""
 
 import asyncio
 import os
+from types import SimpleNamespace
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from dispatch_engine.domain import (
+    DispatchEngine,
     DispatchRun,
     DispatchRunStatus,
     Job,
@@ -105,3 +108,75 @@ def test_worker_runs_dispatch_run_and_is_idempotent(monkeypatch: pytest.MonkeyPa
     run_dispatch(str(run_id))  # idempotency: no-op, must not double-assign or error
 
     asyncio.run(_assert_and_drop(job_id, tech_id, run_id))
+
+
+async def _status(run_id: UUID, *, drop: bool = False) -> tuple[DispatchRunStatus, str | None]:
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+        run = await PostgresRepository(s, actor="test").get_dispatch_run(run_id)
+        assert run is not None
+        result = (run.status, run.error)
+    if drop:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+    return result
+
+
+def _flaky_solver(monkeypatch: pytest.MonkeyPatch, failures: int) -> None:
+    """The planner raises a connection-style error `failures` times, then works."""
+    real = DispatchEngine.dispatch_all
+    calls = {"n": 0}
+
+    def flaky(self: DispatchEngine, *args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise ConnectionError("database went away")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(DispatchEngine, "dispatch_all", flaky)
+
+
+def test_a_transient_failure_is_retried_and_the_run_still_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        redis.Redis.from_url(REDIS_URL).ping()
+    except redis.RedisError as exc:
+        _unreachable(str(exc))
+    monkeypatch.setattr("dispatch_engine.worker.tasks.DATABASE_URL", TEST_DATABASE_URL)
+    tech_id, job_id, run_id = asyncio.run(_seed())
+
+    _flaky_solver(monkeypatch, failures=1)
+    rq_job = SimpleNamespace(retries_left=2)  # what RQ holds during the first attempt
+    monkeypatch.setattr("dispatch_engine.worker.tasks.get_current_job", lambda: rq_job)
+
+    with pytest.raises(ConnectionError):
+        run_dispatch(str(run_id))
+    # Not final: RQ will run it again, so the run must not be closed as failed.
+    assert asyncio.run(_status(run_id))[0] is DispatchRunStatus.RUNNING
+
+    rq_job.retries_left = 1  # RQ decrements it when it schedules the retry
+    run_dispatch(str(run_id))
+    asyncio.run(_assert_and_drop(job_id, tech_id, run_id))
+
+
+def test_the_last_attempt_that_fails_closes_the_run_as_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        redis.Redis.from_url(REDIS_URL).ping()
+    except redis.RedisError as exc:
+        _unreachable(str(exc))
+    monkeypatch.setattr("dispatch_engine.worker.tasks.DATABASE_URL", TEST_DATABASE_URL)
+    _, _, run_id = asyncio.run(_seed())
+
+    _flaky_solver(monkeypatch, failures=1)
+    monkeypatch.setattr(
+        "dispatch_engine.worker.tasks.get_current_job", lambda: SimpleNamespace(retries_left=0)
+    )
+    with pytest.raises(ConnectionError):
+        run_dispatch(str(run_id))
+    status, error = asyncio.run(_status(run_id, drop=True))
+    assert status is DispatchRunStatus.FAILED
+    assert error == "database went away"

@@ -2,12 +2,13 @@
 reservation race (INSERT + IntegrityError) is covered in test_postgres_repository.py."""
 
 import asyncio
-import hashlib
 
 import httpx2 as httpx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from dispatch_engine.infra.idempotency import InMemoryIdempotencyStore
+from dispatch_engine.infra.accounts import Account, InMemoryAccountStore, Role, hash_password
+from dispatch_engine.infra.idempotency import IdempotencyRecord, InMemoryIdempotencyStore
 
 JOB = b'{"title":"Fix AC","skill":"hvac"}'
 HEADERS = {"Content-Type": "application/json"}
@@ -38,13 +39,53 @@ def test_same_key_different_body_is_422(client: TestClient) -> None:
 def test_key_still_in_progress_is_409(
     client: TestClient, idempotency_store: InMemoryIdempotencyStore
 ) -> None:
-    # Reserve the key the way a concurrent first request would, then race it.
-    request_hash = hashlib.sha256(b"/v1/jobs\0" + JOB).hexdigest()
-    assert asyncio.run(idempotency_store.reserve("k3", request_hash)) is None
+    # Make the stored key look like a first request that has not finished yet,
+    # the way a concurrent request would find it, then race it.
+    assert _post_job(client, "k3").status_code == 201
+    ((stored, (record, created_at)),) = idempotency_store._records.items()
+    idempotency_store._records[stored] = (
+        IdempotencyRecord(record.request_hash, None, None),
+        created_at,
+    )
     r = _post_job(client, "k3")
     assert r.status_code == 409
     assert "in progress" in r.json()["detail"]
-    assert client.get("/v1/jobs").json() == []
+    assert len(client.get("/v1/jobs").json()) == 1
+
+
+def test_a_stored_response_is_not_replayed_to_anyone_who_is_not_signed_in(
+    app: FastAPI, client: TestClient
+) -> None:
+    created = _post_job(client, "k-private")
+    assert created.status_code == 201
+    with TestClient(app, base_url="https://testserver") as stranger:
+        nobody = stranger.post(
+            "/v1/jobs", content=JOB, headers={**HEADERS, "Idempotency-Key": "k-private"}
+        )
+    wrong_key = client.post(
+        "/v1/jobs",
+        content=JOB,
+        headers={**HEADERS, "Idempotency-Key": "k-private", "X-API-Key": "wrong"},
+    )
+    assert nobody.status_code == wrong_key.status_code == 401  # not the first caller's job
+
+
+def test_the_same_key_from_two_people_is_two_requests(
+    app: FastAPI, client: TestClient, accounts: InMemoryAccountStore
+) -> None:
+    password = "correct horse battery"
+    dispatcher = Account(email="d@example.com", name="D", role=Role.DISPATCHER)
+    asyncio.run(accounts.add(dispatcher, hash_password(password)))
+    machine = _post_job(client, "shared-key")
+    with TestClient(app, base_url="https://testserver") as person:
+        login = {"email": "d@example.com", "password": password}
+        assert person.post("/v1/auth/login", json=login).status_code == 200
+        mine = person.post(
+            "/v1/jobs", content=JOB, headers={**HEADERS, "Idempotency-Key": "shared-key"}
+        )
+    assert (machine.status_code, mine.status_code) == (201, 201)
+    assert mine.json()["id"] != machine.json()["id"]  # not the machine's response replayed
+    assert len(client.get("/v1/jobs").json()) == 2
 
 
 def test_failed_request_releases_the_key(client: TestClient) -> None:
