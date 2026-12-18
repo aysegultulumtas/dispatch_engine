@@ -34,7 +34,7 @@ def legs_of(
     technicians: Sequence[Technician], booked: Mapping[UUID, Sequence[Job]]
 ) -> dict[UUID, Leg]:
     """Every booked job's leg, in start order per technician and day. One definition
-    for every plan, so the optimizer and the greedy baseline are measured alike."""
+    for every plan, so the optimizer and the baseline are measured alike."""
     legs: dict[UUID, Leg] = {}
     for t in technicians:
         timed = sorted(
@@ -76,12 +76,12 @@ class Unplaced:
 
 @dataclass(frozen=True)
 class RunReport:
-    """The run's outcome next to a greedy baseline on the very same jobs."""
+    """The run's outcome next to the by-hand baseline on the very same jobs."""
 
     considered: int
     drive_minutes: int  # to reach the jobs this run placed
     drive_km: float
-    baseline_placed: int  # one job at a time, most urgent first, whoever starts first
+    baseline_placed: int  # one job at a time, most urgent first, to the nearest
     baseline_drive_minutes: int
     baseline_drive_km: float
     unplaced: list[Unplaced] = field(default_factory=list)

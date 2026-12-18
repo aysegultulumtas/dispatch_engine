@@ -247,7 +247,7 @@ class UnplacedRead(BaseModel):
 
 
 class RunReportRead(BaseModel):
-    """Why the run did what it did, next to a greedy pass over the same jobs."""
+    """Why the run did what it did, next to sending the nearest technician."""
 
     considered: int
     drive_minutes: int

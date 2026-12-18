@@ -299,6 +299,22 @@ def test_dispatch_all_places_urgent_work_first_when_time_is_short() -> None:
     assert [a.job_id for a in assignments] == [urgent.id]
 
 
+def test_the_run_is_compared_with_sending_the_nearest_technician() -> None:
+    # The nearby technician starts at noon, the far one at eight. A dispatcher by
+    # hand picks the near one; picking whoever starts first would flatter the solver.
+    near = tech("Near", 1, home=GeoPoint(41.00, 29.00), shift_start=time(12), shift_end=time(18))
+    far = tech("Far", 1, home=GeoPoint(41.10, 29.00), shift_start=time(8), shift_end=time(18))
+    next_door = job(location=GeoPoint(41.00, 29.001))
+    report = (
+        DispatchEngine()
+        .dispatch_all([next_door], [near, far], {}, EARLY, solve_seconds=FAST)
+        .report
+    )
+    assert report.baseline_placed == 1
+    assert report.baseline_drive_km < 1  # not the 14 km from the early starter
+    assert report.baseline_drive_km == report.drive_km
+
+
 def test_dispatch_all_sequences_a_day_around_windows_and_booked_work() -> None:
     t = tech(max_jobs=5)
     booked = job("Already booked")

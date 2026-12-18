@@ -47,22 +47,29 @@ available on request).
 
 ## Why an optimizer
 
-The obvious approach books jobs one at a time, each with whoever can start it
-first. It is fast, and it is short-sighted: early bookings use up the
-technicians that later jobs needed, and crews criss-cross the city.
+By hand, a dispatcher takes the most urgent job and sends the nearest
+technician who can do it, then the next. It is sensible and short-sighted:
+early bookings use up the technicians that later jobs needed.
 
 The optimizer plans each day as a vehicle routing problem with time windows
 (OR-Tools). Technicians are vehicles leaving home at the start of their shift,
 and jobs are visits with a duration and an arrival window. It places as many
 jobs as possible, most urgent first, and only then minimises driving. Every
-run also replays the same input through one-at-a-time dispatch, so the gain
-is measured on each run rather than claimed once. On the demo day
-(40 jobs, 8 technicians, Istanbul):
+run also replays the same input the by-hand way, so the gain is measured on
+each run rather than claimed once. On the demo day (40 jobs, 8 technicians,
+Istanbul, nothing booked yet):
 
-|                       | Jobs booked | Driving to them  |
-| --------------------- | ----------- | ---------------- |
-| One at a time         | 35          | 1051 min, 332 km |
-| Optimizer (VRPTW)     | 37          | 561 min, 174 km  |
+| Jobs one at a time, each to… | Jobs booked | Driving to them |
+| ---------------------------- | ----------- | --------------- |
+| whoever can start first      | 35          | 1051 min        |
+| the nearest technician       | 33          | 640 min         |
+| Optimizer (VRPTW)            | 37          | 557 min         |
+
+The fair comparison is with the nearest technician: four more jobs booked, with
+about a quarter less driving per job (15 min against 19). Against "whoever can
+start first" the driving falls by almost half, but that is a weak opponent.
+With eight jobs already booked, as the live demo starts, the optimizer places
+24 of the remaining 32 with 334 minutes of driving; nearest places 23 with 422.
 
 The solver's plan is advice, not a decision. Each booking is checked again
 against the same rules as a manual booking, under row locks, before it is
@@ -380,8 +387,8 @@ home at the start of their shift, jobs are visits with a service time and an
 arrival window, skills restrict which vehicle may serve a visit, and the cap on
 open jobs is a capacity. Jobs already booked are fixed to their technician and
 time. Leaving a job out costs a penalty that grows 4x per priority level and
-dwarfs any drive time, so the solver places as many jobs as it can, most
-urgent first, and only then minimises driving. Drive time is a haversine
+dwarfs any drive time, so the solver maximises priority-weighted jobs
+first, and only then minimises driving. Drive time is a haversine
 estimate (×1.3 road factor, 25 km/h); no map API. The plan is then re-checked
 job by job against the same rules a manual booking passes, under row locks.
 
@@ -390,7 +397,7 @@ the drive to each booked job and where from, and for each job left waiting one
 reason, checked in the order a dispatcher would ask (nobody has the skill, the
 window already closed, everyone is at their job limit, nobody works then, the
 time is booked up — with the bookings holding it). Each run also replays the
-same input through one-at-a-time greedy dispatch for comparison (see
+same input through one-at-a-time, nearest-technician dispatch for comparison (see
 [Why an optimizer](#why-an-optimizer)).
 
 ## Known limits

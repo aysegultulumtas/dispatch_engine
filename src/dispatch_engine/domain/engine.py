@@ -1,7 +1,7 @@
 """Assignment strategy: greedy for one job, a routing solver for a batch."""
 
 import copy
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
@@ -15,6 +15,25 @@ from .scheduling import SEARCH_DAYS, earliest_start, local_day
 Booked = Mapping[UUID, Sequence[Job]]  # technician id -> that technician's open jobs
 
 _NO_DEADLINE = datetime.max.replace(tzinfo=UTC)
+
+# How one-at-a-time assignment ranks the technicians who can take a job; lowest wins.
+Rank = Callable[[Job, Technician, datetime, Sequence[Job]], tuple[float | datetime, ...]]
+
+
+def _first_to_start(
+    job: Job, technician: Technician, start: datetime, booked: Sequence[Job]
+) -> tuple[float | datetime, ...]:
+    return (start, technician.load)
+
+
+def _nearest(
+    job: Job, technician: Technician, start: datetime, booked: Sequence[Job]
+) -> tuple[float | datetime, ...]:
+    """Shortest drive from wherever they would be coming from, then the earliest."""
+    visit = copy.copy(job)
+    visit.scheduled_start = start
+    leg = legs_of([technician], {technician.id: [*booked, visit]})[job.id]
+    return (leg.distance_km, start, technician.load)
 
 
 def _urgency(job: Job) -> tuple[int, datetime, datetime]:
@@ -62,7 +81,8 @@ class DispatchEngine:
         solve_seconds: float = DAY_SOLVE_SECONDS,
     ) -> Plan:
         """Place as many pending jobs as possible, most urgent first, with the least
-        driving; explain every job left over; measure a greedy pass on the same input.
+        driving; explain every job left over; measure on the same input what sending
+        the nearest technician, one job at a time, would have done.
 
         Day by day from `not_before`: a job with an arrival window is planned on
         its window's day, one without on the first day it fits. Never raises for
@@ -70,7 +90,7 @@ class DispatchEngine:
         """
         technicians = list(technicians)
         pending = sorted((j for j in jobs if j.status is JobStatus.PENDING), key=_urgency)
-        baseline = self._greedy_baseline(pending, technicians, booked, not_before)
+        baseline = self._nearest_baseline(pending, technicians, booked, not_before)
 
         schedule = {t.id: list(booked.get(t.id, ())) for t in technicians}
         placed: list[tuple[Job, Technician]] = []
@@ -122,21 +142,22 @@ class DispatchEngine:
         )
         return Plan(assignments, report)
 
-    def _greedy_baseline(
+    def _nearest_baseline(
         self,
         pending: list[Job],
         technicians: list[Technician],
         booked: Booked,
         not_before: datetime,
     ) -> tuple[int, int, float]:
-        """What one-job-at-a-time dispatch would have done with the same input:
+        """What a dispatcher working by hand would have done with the same input:
+        most urgent job first, each to the nearest technician who can take it.
         (jobs placed, drive minutes, drive km). Works on copies."""
         jobs, crew, schedule = copy.deepcopy(
             (pending, technicians, {t.id: list(booked.get(t.id, ())) for t in technicians})
         )
         placed = []
         for job in jobs:
-            result = self._place(job, crew, schedule, not_before)
+            result = self._place(job, crew, schedule, not_before, rank=_nearest)
             if result is not None:
                 schedule[result[0].id].append(job)
                 placed.append(job.id)
@@ -146,18 +167,23 @@ class DispatchEngine:
 
     @staticmethod
     def _place(
-        job: Job, technicians: Iterable[Technician], booked: Booked, not_before: datetime
+        job: Job,
+        technicians: Iterable[Technician],
+        booked: Booked,
+        not_before: datetime,
+        rank: Rank = _first_to_start,
     ) -> tuple[Technician, datetime] | None:
-        """Give the job to whoever can start it first (least loaded on a tie)."""
+        """Give the job to the best-ranked technician who can take it. The default
+        is whoever can start it first (least loaded on a tie)."""
         options = []
         for t in technicians:
             if not t.can_take(job):
                 continue
             start = earliest_start(t, job, booked.get(t.id, ()), not_before)
             if start is not None:
-                options.append((start, t.load, t))
+                options.append((rank(job, t, start, booked.get(t.id, ())), start, t))
         if not options:
             return None
-        start, _, chosen = min(options, key=lambda o: (o[0], o[1]))
+        _, start, chosen = min(options, key=lambda o: o[0])
         chosen.take(job, start, booked.get(chosen.id, ()), not_before)
         return chosen, start
