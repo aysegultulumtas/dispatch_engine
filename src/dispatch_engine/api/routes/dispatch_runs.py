@@ -77,9 +77,14 @@ async def _events(repo: RepositoryProtocol, run: DispatchRun) -> AsyncIterator[s
             last = run.status
         if run.status in _TERMINAL or anyio.current_time() >= deadline:
             return
-        await repo.commit()  # don't pin a pooled connection while the stream waits
+        # Don't pin a pooled connection while the stream waits. Both database calls
+        # are shielded: cut off midway, the connection would return to the pool
+        # broken (see events.py).
+        with anyio.CancelScope(shield=True):
+            await repo.commit()
         await anyio.sleep(EVENT_POLL_INTERVAL)
-        current = await repo.get_dispatch_run(run.id)
+        with anyio.CancelScope(shield=True):
+            current = await repo.get_dispatch_run(run.id)
         if current is None:  # swept away mid-stream; nothing more will happen
             return
         run = current

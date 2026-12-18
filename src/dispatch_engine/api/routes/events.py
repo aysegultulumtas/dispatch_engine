@@ -86,8 +86,12 @@ async def _changes(
     deadline = anyio.current_time() + STREAM_LIFETIME.total_seconds()
     quiet_since = anyio.current_time()
     while anyio.current_time() < deadline and not await request.is_disconnected():
-        events = await repo.list_job_events_after(cursor, BATCH, technician_id=scope)
-        await repo.commit()
+        # A browser that goes away cancels this task. Cut off inside a query, the
+        # connection is half closed and goes back to the pool broken: the next
+        # requests answer 500. Shielded, the cancel lands between polls instead.
+        with anyio.CancelScope(shield=True):
+            events = await repo.list_job_events_after(cursor, BATCH, technician_id=scope)
+            await repo.commit()
         for event in events:
             cursor = event.seq
             payload = JobEventRead.from_domain(event).model_dump_json()
