@@ -254,7 +254,10 @@ async def demo_loaded_at(session: AsyncSession) -> datetime | None:
     return found.scalar_one_or_none()
 
 
+NEXT_DAY_FROM = time(13)  # operating time; also when the public demo is reloaded
+
+
 def default_day(now: datetime) -> date:
     """Today until early afternoon, then tomorrow: the demo day always has work ahead."""
     local = now.astimezone(OPERATING_TZ)
-    return local.date() if local.hour < 13 else local.date() + timedelta(days=1)
+    return local.date() if local.time() < NEXT_DAY_FROM else local.date() + timedelta(days=1)

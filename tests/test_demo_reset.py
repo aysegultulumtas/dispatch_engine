@@ -35,14 +35,16 @@ def local(day: int, hour: int, minute: int = 0) -> datetime:
 @pytest.mark.parametrize(
     ("loaded_at", "now", "due"),
     [
-        (local(6, 14), local(7, 3, 59), False),  # loaded after yesterday's 04:00
-        (local(6, 14), local(7, 4), True),
-        (local(7, 4, 5), local(7, 23), False),  # already reset today
-        (local(5, 14), local(7, 2), True),  # worker was down at yesterday's 04:00
-        (local(7, 4, 5).astimezone(UTC), local(8, 1).astimezone(UTC), False),  # any zone
+        (local(6, 14), local(7, 3, 59), False),  # loaded after yesterday's 13:00
+        (local(6, 14), local(7, 4), True),  # 04:00: today's day
+        (local(7, 4, 5), local(7, 12, 59), False),  # still the morning's day
+        (local(7, 4, 5), local(7, 13), True),  # 13:00: tomorrow's day, not a half-gone today
+        (local(7, 13, 5), local(7, 23), False),  # already reset this afternoon
+        (local(5, 14), local(7, 2), True),  # worker was down at yesterday's resets
+        (local(7, 13, 5).astimezone(UTC), local(8, 1).astimezone(UTC), False),  # any zone
     ],
 )
-def test_reset_is_due_once_after_each_four_am(
+def test_reset_is_due_once_after_each_reset_time(
     loaded_at: datetime, now: datetime, due: bool
 ) -> None:
     assert reset_due(now, loaded_at) is due
