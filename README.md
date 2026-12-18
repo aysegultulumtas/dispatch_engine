@@ -72,7 +72,7 @@ With eight jobs already booked, as the live demo starts, the optimizer places
 24 of the remaining 32 with 334 minutes of driving; nearest places 23 with 422.
 
 The search is limited to 2 seconds per day by default, so its result depends on
-the machine. These figures are from a 2017 laptop (OR-Tools 9.15.6755, Python
+the machine. These figures are from one laptop (OR-Tools 9.15.6755, Python
 3.13), where repeated runs gave 557 to 561 minutes; with 5 seconds it books 38
 jobs with 523 minutes.
 
