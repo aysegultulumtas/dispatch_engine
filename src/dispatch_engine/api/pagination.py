@@ -17,6 +17,8 @@ from fastapi import Depends, HTTPException, Query, Response
 
 from dispatch_engine.infra.repository import Keyset
 
+from .schemas import EARLIEST, LATEST
+
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 NEXT_CURSOR_HEADER = "X-Next-Cursor"
@@ -37,7 +39,10 @@ def encode_cursor(item: _HasKeyset) -> str:
 def decode_cursor(cursor: str) -> Keyset:
     try:
         created_at, _, id_ = base64.urlsafe_b64decode(cursor.encode()).decode().partition("|")
-        return datetime.fromisoformat(created_at), UUID(id_)
+        stamp = datetime.fromisoformat(created_at)
+        if stamp.tzinfo is None or not EARLIEST <= stamp < LATEST:
+            raise ValueError("not a position this API issued")
+        return stamp, UUID(id_)
     except ValueError as exc:  # bad base64, bad timestamp, bad uuid
         raise HTTPException(status_code=422, detail="invalid cursor") from exc
 

@@ -377,7 +377,7 @@ on, `trace_id` is added to log lines. No collector ships with the compose
 stack.
 
 Rule violations (capacity, skill mismatch, schedule conflict, invalid
-transition) return `409` with a `code`; malformed payloads return `422`. A
+transition) return `409` with a `code`; malformed payloads return `422` (which includes dates outside 2000–2099, shift times with a UTC offset and text the database cannot store). A
 single `/jobs/{id}/dispatch` call stays synchronous and cheap (greedy: whoever
 can start it first). `/dispatch-runs` hands every waiting job to the worker (a
 separate process, see `dispatch_engine.worker`), because solving is CPU work

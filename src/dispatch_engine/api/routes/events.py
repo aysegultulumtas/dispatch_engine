@@ -41,6 +41,17 @@ HEARTBEAT_INTERVAL = 15.0  # keeps proxies from closing a quiet stream, and prov
 STREAM_LIFETIME = timedelta(minutes=30)  # then the browser reconnects and resumes
 BATCH = 200
 RECONNECT_MS = 3000
+MAX_SEQ = 2**63 - 1  # job_events.seq is a BIGINT
+
+
+def resumed_from(last_event_id: str | None) -> int | None:
+    """The seq in a Last-Event-ID header, or None for anything that is not one."""
+    if last_event_id is None or not (last_event_id.isascii() and last_event_id.isdigit()):
+        return None
+    if len(last_event_id) > len(str(MAX_SEQ)):
+        return None
+    seq = int(last_event_id)
+    return seq if seq <= MAX_SEQ else None
 
 
 @router.get("/stream", response_class=StreamingResponse)
@@ -49,10 +60,12 @@ async def stream_changes(
     repo: Repository,
     principal: CurrentPrincipal,
     last_event_id: Annotated[str | None, Header()] = None,
-    after: Annotated[int | None, Query(ge=0, description="resume past this seq")] = None,
+    after: Annotated[
+        int | None, Query(ge=0, le=MAX_SEQ, description="resume past this seq")
+    ] = None,
 ) -> StreamingResponse:
-    if last_event_id is not None and last_event_id.isdigit():
-        cursor = int(last_event_id)  # the browser's own reconnect
+    if (resumed := resumed_from(last_event_id)) is not None:
+        cursor = resumed  # the browser's own reconnect
     elif after is not None:
         cursor = after  # a client that had to open a new stream
     else:

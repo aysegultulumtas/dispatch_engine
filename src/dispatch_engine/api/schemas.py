@@ -1,10 +1,17 @@
 """Request/response contracts. Shape and type checks only; business rules live in domain/."""
 
-from datetime import datetime, time
+from datetime import UTC, date, datetime, time
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from dispatch_engine.domain import (
     DispatchRun,
@@ -22,6 +29,36 @@ from dispatch_engine.domain import (
 )
 from dispatch_engine.infra.accounts import Account, Role
 
+# Dates the calendar maths can work with. A job dated year 9999 used to be stored
+# and then fail every batch run, so the edges are refused on the way in.
+EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
+LATEST = datetime(2100, 1, 1, tzinfo=UTC)
+Day = Annotated[date, Field(ge=EARLIEST.date(), lt=LATEST.date())]
+
+
+def _plausible(moment: datetime) -> datetime:
+    if not EARLIEST <= moment < LATEST:
+        raise ValueError(f"must be between {EARLIEST.year} and {LATEST.year - 1}")
+    return moment
+
+
+Moment = Annotated[AwareDatetime, AfterValidator(_plausible)]
+
+
+class RequestModel(BaseModel):
+    """Base of every request body: text must be something the database can store."""
+
+    @field_validator("*")
+    @classmethod
+    def _storable(cls, value: object) -> object:
+        for text in value if isinstance(value, list) else [value]:
+            if isinstance(text, str):
+                if "\x00" in text:
+                    raise ValueError("text cannot contain a NUL character")
+                text.encode()  # half a surrogate pair raises, which is a ValueError
+        return value
+
+
 NonEmptyStr = Annotated[str, Field(min_length=1, max_length=100)]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
@@ -32,7 +69,7 @@ def _both_or_neither(a: object, b: object, what: str) -> None:
         raise ValueError(f"{what} must be given together")
 
 
-class TechnicianCreate(BaseModel):
+class TechnicianCreate(RequestModel):
     name: NonEmptyStr
     max_jobs: int = Field(ge=1, le=100)
     skills: list[NonEmptyStr] = Field(min_length=1)
@@ -45,6 +82,8 @@ class TechnicianCreate(BaseModel):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         _both_or_neither(self.home_lat, self.home_lng, "home_lat and home_lng")
+        if self.shift_start.tzinfo or self.shift_end.tzinfo:
+            raise ValueError("shift times are wall-clock times, without an offset")
         if self.shift_end <= self.shift_start:
             raise ValueError("shift_end must be after shift_start")
         return self
@@ -91,13 +130,13 @@ class TechnicianRead(BaseModel):
         )
 
 
-class JobCreate(BaseModel):
+class JobCreate(RequestModel):
     title: Annotated[str, Field(min_length=1, max_length=200)]
     skill: NonEmptyStr
     priority: Priority = Priority.NORMAL
     duration_min: int = Field(default=60, ge=5, le=480)
-    window_start: AwareDatetime | None = None
-    window_end: AwareDatetime | None = None
+    window_start: Moment | None = None
+    window_end: Moment | None = None
     lat: Latitude | None = None
     lng: Longitude | None = None
     address: Annotated[str, Field(max_length=200)] | None = None
@@ -176,14 +215,14 @@ class JobRead(BaseModel):
         )
 
 
-class AssignRequest(BaseModel):
+class AssignRequest(RequestModel):
     """Assign a pending job, or move an assigned one to another technician or time."""
 
     technician_id: UUID
-    scheduled_start: AwareDatetime
+    scheduled_start: Moment
 
 
-class NoteCreate(BaseModel):
+class NoteCreate(RequestModel):
     text: Annotated[str, Field(min_length=1, max_length=1000)]
 
     @model_validator(mode="after")
@@ -194,7 +233,7 @@ class NoteCreate(BaseModel):
         return self
 
 
-class TransitionRequest(BaseModel):
+class TransitionRequest(RequestModel):
     to: Literal[JobStatus.EN_ROUTE, JobStatus.ON_SITE, JobStatus.COMPLETED, JobStatus.CANCELLED]
 
 
@@ -308,7 +347,7 @@ class DispatchRunRead(BaseModel):
         )
 
 
-class LoginRequest(BaseModel):
+class LoginRequest(RequestModel):
     email: Annotated[str, Field(min_length=3, max_length=254)]
     password: Annotated[str, Field(min_length=1, max_length=200)]
 

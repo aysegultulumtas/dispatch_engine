@@ -6,7 +6,7 @@ Dispatchers may do everything here. A technician may read and progress only the
 jobs assigned to them; anyone else's job is a 404, not a 403, so its existence
 does not leak."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -19,6 +19,7 @@ from ..deps import Engine, Repository
 from ..pagination import PageParams
 from ..schemas import (
     AssignRequest,
+    Day,
     JobCreate,
     JobEventRead,
     JobRead,
@@ -62,7 +63,7 @@ async def list_jobs(
     page: PageParams,
     response: Response,
     day: Annotated[
-        date | None,
+        Day | None,
         Query(description="only pending jobs and jobs scheduled that day (operating timezone)"),
     ] = None,
 ) -> list[JobRead]:

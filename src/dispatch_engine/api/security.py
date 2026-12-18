@@ -74,7 +74,12 @@ def _same_origin(request: Request) -> bool:
     if origin is None:
         return True  # not a browser
     # Browsers without Fetch Metadata still send Origin: a page on this host is ours.
-    return origin in TRUSTED_ORIGINS or urlsplit(origin).netloc == request.headers.get("host")
+    if origin in TRUSTED_ORIGINS:
+        return True
+    try:
+        return urlsplit(origin).netloc == request.headers.get("host")
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        return False
 
 
 async def current_principal(
@@ -86,7 +91,8 @@ async def current_principal(
         expected = expected_api_key()
         if expected is None:  # pragma: no cover - create_app refuses to start without it
             raise HTTPException(status_code=500, detail="API_KEY is not configured")
-        if not hmac.compare_digest(presented_key, expected):
+        # Bytes: compare_digest refuses a str with non-ASCII characters in it.
+        if not hmac.compare_digest(presented_key.encode(), expected.encode()):
             raise _unauthenticated("invalid or missing API key")
         digest = hashlib.sha256(presented_key.encode()).hexdigest()[:16]
         return Principal(role=Role.ADMIN, account=None, rate_key=f"key:{digest}")
