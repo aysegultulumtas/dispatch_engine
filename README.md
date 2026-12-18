@@ -53,16 +53,26 @@ technicians that later jobs needed, and crews criss-cross the city.
 
 The optimizer plans each day as a vehicle routing problem with time windows
 (OR-Tools). Technicians are vehicles leaving home at the start of their shift,
-and jobs are visits with a duration and an arrival window. It places as many
-jobs as possible, most urgent first, and only then minimises driving. Every
-run also replays the same input through one-at-a-time dispatch, so the gain
-is measured on each run rather than claimed once. On the demo day
-(40 jobs, 8 technicians, Istanbul):
+and jobs are visits with a duration and an arrival window. It first maximises
+the priority-weighted number of jobs placed (one urgent job counts for as much
+as 16 normal ones) and only then minimises driving. Every run also replays the
+same input through one-at-a-time dispatch, so the gain is measured on each run
+rather than claimed once. On the demo day (40 jobs, 8 technicians, Istanbul,
+seed 2026, all jobs waiting), with the default 2-second search budget:
 
 |                       | Jobs booked | Driving to them  |
 | --------------------- | ----------- | ---------------- |
 | One at a time         | 35          | 1051 min, 332 km |
-| Optimizer (VRPTW)     | 37          | 561 min, 174 km  |
+| Optimizer (VRPTW)     | 38          | 523 min, 162 km  |
+
+These are runs of one synthetic day, measured with OR-Tools 9.15.6755 on
+Python 3.13; repeats on the same machine gave identical results. The solver is
+a time-limited local search, so the result depends on its search budget (and
+on how fast the machine is): the same day with a 0.25–0.5 s budget books 37
+jobs with 561 min, 174 km. Read jobs booked and driving together, because a
+plan that books fewer jobs can look shorter without being better. The live
+demo reloads each morning with 8 jobs already booked one at a time, so the
+numbers it shows differ from this table.
 
 The solver's plan is advice, not a decision. Each booking is checked again
 against the same rules as a manual booking, under row locks, before it is
@@ -379,10 +389,12 @@ routing library (`domain/optimizer.py`): technicians are vehicles that leave
 home at the start of their shift, jobs are visits with a service time and an
 arrival window, skills restrict which vehicle may serve a visit, and the cap on
 open jobs is a capacity. Jobs already booked are fixed to their technician and
-time. Leaving a job out costs a penalty that grows 4x per priority level and
-dwarfs any drive time, so the solver places as many jobs as it can, most
-urgent first, and only then minimises driving. Drive time is a haversine
-estimate (×1.3 road factor, 25 km/h); no map API. The plan is then re-checked
+time. Leaving a job out costs a penalty (100 000 for low priority, growing 4x
+per priority level to 6 400 000 for urgent) that dwarfs any drive time. The
+solver therefore maximises the priority-weighted number of placed jobs first
+(one urgent job is worth 16 normal ones) and only then minimises driving. It
+runs a guided local search with a 2-second budget (`DAY_SOLVE_SECONDS`). Drive
+time is a haversine estimate (×1.3 road factor, 25 km/h); no map API. The plan is then re-checked
 job by job against the same rules a manual booking passes, under row locks.
 
 Every run explains itself (`domain/explain.py`, `GET /v1/dispatch-runs/{id}`):
@@ -415,6 +427,9 @@ This is a pilot-sized product: one company, one city, a small crew.
   is half the point).
 - **Drive times are estimates.** Straight-line distance × 1.3 at 25 km/h, with
   no traffic.
+- **The optimizer is a time-limited search.** Its plan depends on the search
+  budget and the machine's speed, so quote jobs booked and driving together
+  with the conditions they were measured under.
 - **The technician app needs a connection.** There is no offline mode.
 
 ## Roadmap

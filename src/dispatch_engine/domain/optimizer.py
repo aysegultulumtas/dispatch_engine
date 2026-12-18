@@ -8,9 +8,11 @@ capacity dimension). Jobs already booked that day are fixed to their technician
 and start time, so the plan works around them.
 
 Every new job may be left out, at a penalty that grows 4x per priority level and
-dwarfs any amount of driving: the solver first places as many jobs as it can,
-most urgent first, and only then minimises drive time. Drive times are the
-domain's haversine estimate (geo.py); no map API.
+dwarfs any amount of driving: the solver first maximises the priority-weighted
+number of placed jobs (one urgent job outweighs 16 normal ones), and only then
+minimises drive time. The search is time-limited (guided local search), so the
+plan depends on the budget. Drive times are the domain's haversine estimate
+(geo.py); no map API.
 
 Time feasibility matches check_fit exactly: the drive from home counts toward
 the cost (so the nearest technician is preferred) but not toward the clock,

@@ -61,7 +61,8 @@ class DispatchEngine:
         not_before: datetime,
         solve_seconds: float = DAY_SOLVE_SECONDS,
     ) -> Plan:
-        """Place as many pending jobs as possible, most urgent first, with the least
+        """Place the pending jobs so the priority-weighted number placed is as high as
+        possible (one urgent job outweighs 16 normal ones), then with the least
         driving; explain every job left over; measure a greedy pass on the same input.
 
         Day by day from `not_before`: a job with an arrival window is planned on
