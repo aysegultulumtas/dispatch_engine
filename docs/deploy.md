@@ -131,7 +131,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.
 ```
 
 The first pull takes a minute or two. The second command loads the demo day
-once; from then on the worker reloads it after 04:00 and after 13:00 Istanbul
+once; from then on the worker reloads it every morning after 04:00 Istanbul
 time. Then:
 
 ```sh

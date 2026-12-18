@@ -12,7 +12,7 @@ Redis/RQ worker and OR-Tools. The web app is a separate, private repository
 (dispatch-helper-ui; the live demo below runs it, and access to the code is
 available on request).
 
-**Live demo: <https://140-86-208-183.sslip.io>**. The sign-in page lists the demo accounts. The demo day reloads twice a day, and every visitor shares the same accounts.
+**Live demo: <https://140-86-208-183.sslip.io>**. The sign-in page lists the demo accounts. The demo day reloads every morning, and every visitor shares the same accounts.
 
 ![Dispatcher board: unassigned queue on the left, one timeline row per technician](docs/images/board.png)
 
@@ -157,9 +157,8 @@ The demo day has 8 technicians and 40 jobs across Istanbul. It is the current
 day until 13:00 Istanbul time, then the next day.
 
 Once a database holds the demo, an admin (or the API key) can reload it with
-`POST /v1/admin/demo/reset`. The worker also reloads it after 04:00 and after
-13:00 Istanbul time (the demo day is today until 13:00, then tomorrow), so a
-public demo always has a day with work ahead. Both refuse
+`POST /v1/admin/demo/reset`. The worker also reloads it once a day after
+04:00 Istanbul time, so a public demo starts every morning fresh. Both refuse
 a database that was never loaded as a demo (it has no demo dispatcher
 account), so the same image can run a pilot without any chance of a scheduled
 wipe. Only the command line above loads the demo into an empty database.
@@ -404,7 +403,7 @@ This is a pilot-sized product: one company, one city, a small crew.
   the standard fix, but on one server it would add moving parts without
   removing the server itself as the single point of failure. It becomes worth
   it with a pilot.
-- **No backups on the demo.** It reloads twice a day. A pilot would add
+- **No backups on the demo.** It reloads every morning. A pilot would add
   server backups or a nightly `pg_dump`.
 - **Accounts are local, one organisation.** No SSO/OAuth, no password reset by
   email, no multi-tenancy. An operator creates a pilot company's handful of
