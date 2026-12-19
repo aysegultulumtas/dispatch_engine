@@ -1,5 +1,7 @@
 from datetime import UTC, date, datetime
 
+import pytest
+
 from dispatch_engine.demo.seed import JOB_COUNT, build_demo, default_day
 from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, booked_by_technician
 
@@ -50,3 +52,15 @@ def test_plans_around_the_mornings_existing_bookings() -> None:
     plan = engine.dispatch_all(jobs, technicians, booked, afternoon_before, solve_seconds=1)
 
     assert len(plan.assignments) >= plan.report.baseline_placed > 0
+
+
+@pytest.mark.parametrize("seed", [2026, 1, 2, 3, 4])  # the demo day and four others
+def test_the_published_gain_over_the_nearest_technician_holds(seed: int) -> None:
+    # The README's claim, kept honest: more jobs and less driving per job than
+    # sending the nearest technician, not only on the one day that is shown.
+    technicians, jobs = build_demo(DAY, seed)
+    six_am = datetime(2026, 12, 7, 6, tzinfo=OPERATING_TZ)
+    plan = DispatchEngine().dispatch_all(jobs, technicians, {}, not_before=six_am, solve_seconds=1)
+    report, booked = plan.report, len(plan.assignments)
+    assert booked >= report.baseline_placed
+    assert report.drive_minutes / booked < report.baseline_drive_minutes / report.baseline_placed

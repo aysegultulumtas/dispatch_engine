@@ -71,6 +71,20 @@ start first" the driving falls by almost half, but that is a weak opponent.
 With eight jobs already booked, as the live demo starts, the optimizer places
 24 of the remaining 32 with 334 minutes of driving; nearest places 23 with 422.
 
+It is not only that day. The same comparison on five generated days:
+
+| Day (seed) | Nearest: jobs, min per job | Optimizer: jobs, min per job |
+| ---------- | -------------------------- | ---------------------------- |
+| demo (2026) | 33, 20.8                  | 37, 15.1                     |
+| 1          | 35, 22.5                   | 38, 14.8                     |
+| 2          | 38, 20.5                   | 39, 12.8                     |
+| 3          | 36, 21.0                   | 39, 16.2                     |
+| 4          | 33, 20.7                   | 38, 16.1                     |
+
+More jobs on every day, and 22–37% less driving per job. Read the figures for
+what they are: the data is synthetic, and drive time is a straight-line
+estimate (distance × 1.3 at 25 km/h), not a road route.
+
 The search is limited to 2 seconds per day by default, so its result depends on
 the machine. These figures are from one laptop (OR-Tools 9.15.6755, Python
 3.13), where repeated runs gave 557 to 561 minutes; with 5 seconds it books 38
@@ -139,7 +153,7 @@ worker/   batch dispatch runs, hourly maintenance sweep, daily demo reset
 
 ## Quality
 
-- **Backend:** 169 tests, run in CI against real PostgreSQL and Redis
+- **Backend:** 214 tests, run in CI against real PostgreSQL and Redis
   (concurrency, sessions, idempotency, optimizer invariants on random
   scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
 - **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
