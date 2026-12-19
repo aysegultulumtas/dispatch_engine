@@ -396,7 +396,8 @@ single `/jobs/{id}/dispatch` call stays synchronous and cheap (greedy: whoever
 can start it first). `/dispatch-runs` hands every waiting job to the worker (a
 separate process, see `dispatch_engine.worker`), because solving is CPU work
 that would block the event loop; Postgres stays the source of truth even if
-Redis is momentarily down.
+Redis is momentarily down. If the queue cannot be reached at all, the request answers
+`503` and the run is recorded as failed, so nothing is left waiting.
 
 ### The optimizer
 

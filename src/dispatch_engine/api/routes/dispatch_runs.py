@@ -4,8 +4,10 @@ from typing import Annotated
 from uuid import UUID
 
 import anyio
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
+from redis.exceptions import RedisError
 
 from dispatch_engine.domain import DispatchRun, DispatchRunStatus
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
@@ -14,6 +16,8 @@ from dispatch_engine.worker.tasks import enqueue_dispatch
 from ..deps import DispatchQueue, Repository
 from ..schemas import DispatchRunRead
 from ..security import require_staff
+
+log = structlog.get_logger(__name__)
 
 router = APIRouter(
     prefix="/dispatch-runs", tags=["dispatch"], dependencies=[Depends(require_staff)]
@@ -37,7 +41,20 @@ async def create_dispatch_run(repo: Repository, queue: DispatchQueue) -> Dispatc
     await repo.commit()  # the worker must be able to read the run before it is enqueued
     # enqueue talks to Redis synchronously; run it off the event loop so a
     # slow/unavailable broker doesn't stall every other request being served.
-    await anyio.to_thread.run_sync(enqueue_dispatch, queue, run.id)
+    try:
+        await anyio.to_thread.run_sync(enqueue_dispatch, queue, run.id)
+    except RedisError:
+        # The row is already committed. Left "queued" it would wait for the hourly
+        # sweep while the user, having seen an error, starts another: close it.
+        log.warning("dispatch run not queued", run_id=str(run.id), exc_info=True)
+        run.start()  # the domain only fails a run that has started
+        run.fail("queue unavailable")
+        await repo.update_dispatch_run(run)
+        await repo.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="the queue is unavailable, try again in a moment",
+        ) from None
     return DispatchRunRead.from_domain(run)
 
 

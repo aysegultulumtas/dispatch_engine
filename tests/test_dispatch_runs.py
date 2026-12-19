@@ -1,3 +1,5 @@
+import pytest
+import redis
 from fastapi.testclient import TestClient
 
 from .conftest import FakeQueue
@@ -33,3 +35,21 @@ def test_list_dispatch_runs_newest_first(client: TestClient) -> None:
     assert [r["id"] for r in listed] == [second["id"], first["id"]]
     assert listed[0]["report"] is None and "created_at" in listed[0]
     assert client.get("/v1/dispatch-runs?limit=500").status_code == 422
+
+
+def test_an_unreachable_queue_says_so_and_leaves_no_run_waiting(
+    client: TestClient, queue: FakeQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down(*_: object, **__: object) -> None:
+        raise redis.ConnectionError("no route to redis")
+
+    monkeypatch.setattr(queue, "enqueue", down)
+    headers = {"Idempotency-Key": "optimize-1"}
+    r = client.post("/v1/dispatch-runs", headers=headers)
+    assert r.status_code == 503
+    assert "try again" in r.json()["detail"]
+    [run] = client.get("/v1/dispatch-runs").json()
+    assert (run["status"], run["error"]) == ("failed", "queue unavailable")  # not stuck queued
+
+    monkeypatch.undo()
+    assert client.post("/v1/dispatch-runs", headers=headers).status_code == 202  # same key
