@@ -54,12 +54,16 @@ class _StaysConnected:
         return False
 
 
+async def _allowed() -> bool:
+    return True
+
+
 async def _watch_the_feed(run: DispatchRun) -> None:
     """One screen's live feed, with the session the API would give it."""
     async with contextlib.asynccontextmanager(deps.get_db_session)() as session:
         repo = PostgresRepository(session, actor="test")
         dispatcher = Principal(role=Role.ADMIN, account=None, rate_key="key:test")
-        async for _ in events._changes(_StaysConnected(), repo, dispatcher, 0):  # type: ignore[arg-type]
+        async for _ in events._changes(_StaysConnected(), repo, dispatcher, 0, _allowed):  # type: ignore[arg-type]
             pass
 
 

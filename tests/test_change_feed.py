@@ -2,16 +2,18 @@
 
 import asyncio
 import json
+import threading
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dispatch_engine.api.routes import events
 from dispatch_engine.api.security import Principal
 from dispatch_engine.domain import OPERATING_TZ, Job, JobStatus, Technician
-from dispatch_engine.infra.accounts import Account, Role
+from dispatch_engine.infra.accounts import Account, InMemoryAccountStore, Role, hash_password
 from dispatch_engine.infra.memory import InMemoryRepository
 
 NINE = datetime.combine(date(2030, 1, 7), time(9), OPERATING_TZ)
@@ -37,9 +39,13 @@ def _frames(raw: str) -> list[dict[str, Any]]:
     return frames
 
 
+async def _allowed() -> bool:
+    return True
+
+
 async def _drain(repo: InMemoryRepository, principal: Principal, cursor: int) -> str:
     return "".join(
-        [chunk async for chunk in events._changes(_Connected(), repo, principal, cursor)]  # type: ignore[arg-type]
+        [chunk async for chunk in events._changes(_Connected(), repo, principal, cursor, _allowed)]  # type: ignore[arg-type]
     )
 
 
@@ -153,3 +159,27 @@ def test_after_resumes_a_new_stream(client: TestClient, repo: InMemoryRepository
     with client.stream("GET", "/v1/events/stream?after=3") as r:  # a: 1, 2; b: 3, 4
         frames = _frames("".join(r.iter_text()))
     assert [f["frame_id"] for f in frames] == [4]
+
+
+def test_a_feed_sends_nothing_once_its_session_has_ended(
+    app: FastAPI,
+    client: TestClient,
+    accounts: InMemoryAccountStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(events, "STREAM_LIFETIME", timedelta(seconds=1.5))
+    password = "correct horse battery"
+    account = Account(email="d@example.com", name="D", role=Role.DISPATCHER)
+    asyncio.run(accounts.add(account, hash_password(password)))
+
+    def sign_out_then_change_something() -> None:
+        accounts._sessions.clear()  # what sign-out, expiry and a demo reset all do
+        client.post("/v1/jobs", json={"title": "after sign-out", "skill": "hvac"})
+
+    with TestClient(app, base_url="https://testserver") as browser:
+        login = {"email": "d@example.com", "password": password}
+        assert browser.post("/v1/auth/login", json=login).status_code == 200
+        threading.Timer(0.3, sign_out_then_change_something).start()
+        stream = browser.get("/v1/events/stream")
+    assert stream.status_code == 200
+    assert _frames(stream.text) == []
