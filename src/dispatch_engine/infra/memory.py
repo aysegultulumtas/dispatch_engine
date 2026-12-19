@@ -41,6 +41,7 @@ class InMemoryRepository:
         self._jobs: dict[UUID, Job] = {}
         # last persisted (status, technician, start) per job, to spot a change
         self._job_state: dict[UUID, tuple[JobStatus, UUID | None, datetime | None]] = {}
+        self._job_details: dict[UUID, tuple[object, ...]] = {}  # to spot an edit
         self._job_events: list[JobEvent] = []
         self._dispatch_runs: dict[UUID, DispatchRun] = {}
         self._run_updated_at: dict[UUID, datetime] = {}  # mirrors the updated_at column
@@ -73,9 +74,13 @@ class InMemoryRepository:
     async def update_technician(self, technician: Technician) -> None:
         self._technicians[technician.id] = technician
 
+    async def delete_technician(self, technician: Technician) -> None:
+        del self._technicians[technician.id]
+
     async def add_job(self, job: Job) -> Job:
         self._jobs[job.id] = job
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
+        self._job_details[job.id] = job.details()
         self._job_events.append(
             JobEvent(
                 job_id=job.id,
@@ -123,6 +128,9 @@ class InMemoryRepository:
             kind = JobEventKind.STATUS_CHANGED
         elif (previous_tech, previous_start) != (job.technician_id, job.scheduled_start):
             kind = JobEventKind.RESCHEDULED
+        elif self._job_details[job.id] != job.details():
+            kind = JobEventKind.EDITED
+        self._job_details[job.id] = job.details()
         if kind is not None:
             self._job_events.append(
                 JobEvent(
@@ -138,6 +146,21 @@ class InMemoryRepository:
                 )
             )
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
+
+    async def delete_job(self, job: Job) -> None:
+        del self._jobs[job.id]
+        self._job_events.append(
+            JobEvent(
+                job_id=job.id,
+                kind=JobEventKind.DELETED,
+                from_status=job.status,
+                to_status=job.status,
+                technician_id=job.technician_id,
+                from_technician_id=job.technician_id,
+                actor=self._actor,
+                seq=len(self._job_events) + 1,
+            )
+        )
 
     async def add_note(self, job: Job, text: str) -> JobEvent:
         event = JobEvent(

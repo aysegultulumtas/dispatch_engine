@@ -153,7 +153,7 @@ worker/   batch dispatch runs, hourly maintenance sweep, daily demo reset
 
 ## Quality
 
-- **Backend:** 214 tests, run in CI against real PostgreSQL and Redis
+- **Backend:** 231 tests, run in CI against real PostgreSQL and Redis
   (concurrency, sessions, idempotency, optimizer invariants on random
   scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
 - **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
@@ -242,8 +242,12 @@ the root so probes never depend on an API version.
 | ------ | ------------------------------- | ----------------------------------------------- |
 | POST   | `/v1/technicians`               | `{name, max_jobs, skills[], shift_start?, shift_end?, home_lat?, home_lng?}` |
 | GET    | `/v1/technicians`               | includes current `load`; paginated              |
+| PUT    | `/v1/technicians/{id}`          | replace the details; `409` if booked work would break |
+| DELETE | `/v1/technicians/{id}`          | only with nothing booked; ends their sign-in    |
 | POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_*?, notes?}` |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |
+| PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
+| DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
 | GET    | `/v1/jobs/{id}/events`          | audit trail: status and schedule changes + actor |
 | POST   | `/v1/jobs/{id}/dispatch`        | synchronous; whoever can start it first          |
 | POST   | `/v1/jobs/{id}/assign`          | `{technician_id, scheduled_start}`; place or move by hand, every rule re-checked |
@@ -366,8 +370,9 @@ Every job's creation, status change (`pending→assigned`, `assigned→completed
 reschedule and note is appended to `job_events` with the actor that caused it:
 the signed-in person's email, `api-key` for the machine key, or
 `worker:<run_id>` for a batch run. `GET /v1/jobs/{id}/events` returns them
-oldest first. Rows are never updated or deleted. There is no DELETE endpoint,
-so there is no soft-delete either.
+oldest first. Rows are never updated or deleted. Removing a job or a technician
+only hides the row (`deleted_at`): its history stays, and a `deleted` event tells
+open screens.
 
 ### Maintenance sweep
 

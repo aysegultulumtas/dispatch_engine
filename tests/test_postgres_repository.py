@@ -477,3 +477,38 @@ async def test_run_report_and_legs_round_trip(session: AsyncSession) -> None:
     assert stored.report == report
     assert stored.assignments == [Assignment(job_id, tech_id, at(9), 15, 4.2, None)]
     assert [r.id for r in await repo.list_dispatch_runs(5)] == [run.id]
+
+
+async def test_removed_rows_vanish_from_every_read_but_keep_their_history(
+    session: AsyncSession,
+) -> None:
+    repo = PostgresRepository(session, actor="test")
+    ada = await repo.add_technician(Technician("Ada", 2, frozenset({"hvac"})))
+    job = await repo.add_job(Job("Boiler", "hvac"))
+    await repo.commit()
+
+    job.title = "Boiler repair"
+    await repo.update_job(job)
+    await repo.commit()
+    await repo.delete_job(job)
+    await repo.delete_technician(ada)
+    await repo.commit()
+
+    assert await repo.get_job(job.id) is None
+    assert await repo.get_job(job.id, for_update=True) is None
+    assert await repo.list_jobs() == []
+    assert await repo.list_jobs(day=day_bounds(DAY)) == []
+    assert await repo.get_technician(ada.id) is None
+    assert await repo.list_technicians() == []
+    kinds = [e.kind for e in await repo.list_job_events(job.id)]
+    assert kinds == [JobEventKind.CREATED, JobEventKind.EDITED, JobEventKind.DELETED]
+
+    store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))
+    account = Account(
+        email="ada@example.com", name="Ada", role=Role.TECHNICIAN, technician_id=ada.id
+    )
+    await store.add(account, hash_password("correct horse battery"))
+    token = await store.open_session(account)
+    assert await store.account_for(token) is not None
+    await store.deactivate_technician(ada.id)
+    assert await store.account_for(token) is None

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -11,12 +11,14 @@ from uuid import UUID, uuid4
 
 from .exceptions import (
     CapacityExceeded,
+    HasBookedWork,
     InvalidTransition,
+    ScheduleConflict,
     SkillMismatch,
     TechnicianUnavailable,
 )
 from .geo import GeoPoint
-from .scheduling import check_fit
+from .scheduling import check_fit, local_clock, local_day, shift_bounds
 
 if TYPE_CHECKING:
     from .explain import RunReport
@@ -117,6 +119,47 @@ class Job:
     def is_open(self) -> bool:
         return self.status in OPEN_STATUSES
 
+    def details(self) -> tuple[object, ...]:
+        """What a dispatcher may edit: everything that is not the booking itself."""
+        return (
+            self.title,
+            self.skill,
+            self.priority,
+            self.duration_min,
+            self.window,
+            self.location,
+            self.address,
+            self.customer_name,
+            self.customer_phone,
+            self.notes,
+        )
+
+    def revise(self, updated: Job, technician: Technician | None, booked: Sequence[Job]) -> None:
+        """Take over `updated`'s details. A booked job must still fit where it is:
+        `technician` holds it, `booked` is their open jobs."""
+        if self.status not in (JobStatus.PENDING, JobStatus.ASSIGNED):
+            raise InvalidTransition(f"job {self.id} is {self.status}, cannot be edited")
+        if technician is not None and self.scheduled_start is not None:
+            if updated.skill not in technician.skills:
+                raise SkillMismatch(f"{technician.name} lacks skill '{updated.skill}'")
+            check_fit(technician, replace(updated, id=self.id), self.scheduled_start, booked)
+        self.title = updated.title
+        self.skill = updated.skill
+        self.priority = updated.priority
+        self.duration_min = updated.duration_min
+        self.window = updated.window
+        self.location = updated.location
+        self.address = updated.address
+        self.customer_name = updated.customer_name
+        self.customer_phone = updated.customer_phone
+        self.notes = updated.notes
+
+    def ensure_removable(self) -> None:
+        if self.status in OPEN_STATUSES:
+            raise InvalidTransition(f"job {self.id} is {self.status}: unassign or cancel it first")
+        if self.status is JobStatus.COMPLETED:
+            raise InvalidTransition(f"job {self.id} is completed and stays as history")
+
     def assign_to(self, technician_id: UUID, start: datetime) -> None:
         if self.status not in (JobStatus.PENDING, JobStatus.ASSIGNED):
             raise InvalidTransition(f"job {self.id} is {self.status}, cannot assign")
@@ -145,6 +188,8 @@ class JobEventKind(StrEnum):
     STATUS_CHANGED = "status_changed"
     RESCHEDULED = "rescheduled"  # same status, new technician and/or start time
     NOTE_ADDED = "note_added"  # a remark from the field or the office; status unchanged
+    EDITED = "edited"  # details changed; status and booking unchanged
+    DELETED = "deleted"  # removed from the board; the row and its history stay
 
 
 @dataclass
@@ -188,6 +233,36 @@ class Technician:
     @property
     def load(self) -> int:
         return len(self.job_ids)
+
+    def revise(self, updated: Technician, open_jobs: Sequence[Job]) -> None:
+        """Take over `updated`'s details, unless work already booked would break."""
+        if open_jobs and not updated.active:
+            raise HasBookedWork(f"{self.name} still has {len(open_jobs)} booked job(s)")
+        if missing := {j.skill for j in open_jobs} - updated.skills:
+            raise SkillMismatch(f"{self.name} has booked work needing {', '.join(sorted(missing))}")
+        if len(open_jobs) > updated.max_jobs:
+            raise CapacityExceeded(f"{self.name} already holds {len(open_jobs)} jobs")
+        for job in open_jobs:
+            start, end = job.scheduled_start, job.scheduled_end
+            if start is None or end is None:
+                continue
+            shift_start, shift_end = shift_bounds(updated, local_day(start))
+            if start < shift_start or end > shift_end:
+                raise ScheduleConflict(
+                    f"'{job.title}' at {local_clock(start)}–{local_clock(end)} "
+                    "would fall outside the new shift"
+                )
+        self.name = updated.name
+        self.max_jobs = updated.max_jobs
+        self.skills = updated.skills
+        self.home = updated.home
+        self.shift_start = updated.shift_start
+        self.shift_end = updated.shift_end
+        self.active = updated.active
+
+    def ensure_removable(self, open_jobs: Sequence[Job]) -> None:
+        if open_jobs:
+            raise HasBookedWork(f"{self.name} still has {len(open_jobs)} booked job(s)")
 
     def has_capacity(self) -> bool:
         return self.load < self.max_jobs

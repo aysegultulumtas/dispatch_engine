@@ -2,6 +2,7 @@ from .engine import Booked, DispatchEngine, Plan
 from .exceptions import (
     CapacityExceeded,
     DomainError,
+    HasBookedWork,
     InvalidTransition,
     NoAvailableTechnician,
     ScheduleConflict,
@@ -44,6 +45,7 @@ __all__ = [
     "DispatchRunStatus",
     "DomainError",
     "GeoPoint",
+    "HasBookedWork",
     "InvalidTransition",
     "Job",
     "JobEvent",

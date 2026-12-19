@@ -208,7 +208,12 @@ def _job_event_to_domain(row: JobEventRow) -> JobEvent:
 def _technicians() -> Select[tuple[TechnicianRow]]:
     # selectinload: the open-job count needs the jobs, and lazy loading would
     # raise MissingGreenlet under asyncio.
-    return select(TechnicianRow).options(selectinload(TechnicianRow.jobs))
+    stmt = select(TechnicianRow).options(selectinload(TechnicianRow.jobs))
+    return stmt.where(TechnicianRow.deleted_at.is_(None))
+
+
+def _jobs() -> Select[tuple[JobRow]]:
+    return select(JobRow).where(JobRow.deleted_at.is_(None))
 
 
 class PostgresRepository:
@@ -281,6 +286,13 @@ class PostgresRepository:
             raise ValueError(f"technician {technician.id} not found")
         _write_technician(row, technician)
 
+    async def delete_technician(self, technician: Technician) -> None:
+        await self.lock_writes()
+        row = await self._session.get(TechnicianRow, technician.id)
+        if row is None:
+            raise ValueError(f"technician {technician.id} not found")
+        row.deleted_at = datetime.now(UTC)
+
     async def add_job(self, job: Job) -> Job:
         await self.lock_writes()
         row = JobRow(id=job.id, created_at=job.created_at)
@@ -304,7 +316,7 @@ class PostgresRepository:
         return job
 
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None:
-        stmt = select(JobRow).where(JobRow.id == job_id)
+        stmt = _jobs().where(JobRow.id == job_id)
         if for_update:
             await self.lock_writes()
             stmt = stmt.with_for_update()
@@ -317,7 +329,7 @@ class PostgresRepository:
         after: Keyset | None = None,
         day: tuple[datetime, datetime] | None = None,
     ) -> list[Job]:
-        stmt = select(JobRow).order_by(JobRow.created_at, JobRow.id)
+        stmt = _jobs().order_by(JobRow.created_at, JobRow.id)
         if day is not None:
             stmt = stmt.where(
                 or_(
@@ -333,12 +345,12 @@ class PostgresRepository:
         return [_job_to_domain(row) for row in rows]
 
     async def list_open_jobs(self) -> list[Job]:
-        stmt = select(JobRow).where(JobRow.status.in_(_OPEN))
+        stmt = _jobs().where(JobRow.status.in_(_OPEN))
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
     async def list_jobs_for_technician(self, technician_id: UUID) -> list[Job]:
-        stmt = select(JobRow).where(JobRow.technician_id == technician_id)
+        stmt = _jobs().where(JobRow.technician_id == technician_id)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
@@ -348,10 +360,13 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"job {job.id} not found")
         kind: JobEventKind | None = None
+        edited = _job_to_domain(row).details() != job.details()
         if row.status != job.status.value:
             kind = JobEventKind.STATUS_CHANGED
         elif (row.technician_id, row.scheduled_start) != (job.technician_id, job.scheduled_start):
             kind = JobEventKind.RESCHEDULED
+        elif edited:
+            kind = JobEventKind.EDITED
         if kind is not None:
             # Same transaction as the update: the audit row and the change land together.
             self._session.add(
@@ -370,6 +385,25 @@ class PostgresRepository:
                 )
             )
         _write_job(row, job)
+
+    async def delete_job(self, job: Job) -> None:
+        await self.lock_writes()
+        row = await self._session.get(JobRow, job.id)
+        if row is None:
+            raise ValueError(f"job {job.id} not found")
+        row.deleted_at = datetime.now(UTC)
+        self._session.add(
+            JobEventRow(
+                job_id=job.id,
+                kind=JobEventKind.DELETED.value,
+                from_status=row.status,
+                to_status=row.status,
+                technician_id=row.technician_id,
+                from_technician_id=row.technician_id,
+                actor=self._actor,
+                created_at=datetime.now(UTC),
+            )
+        )
 
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]:
         stmt = select(JobEventRow).where(JobEventRow.job_id == job_id).order_by(JobEventRow.seq)

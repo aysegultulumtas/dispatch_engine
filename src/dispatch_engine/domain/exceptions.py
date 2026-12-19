@@ -31,6 +31,12 @@ class ScheduleConflict(DomainError):
     code = "schedule_conflict"
 
 
+class HasBookedWork(DomainError):
+    """The technician still has jobs booked, so cannot be removed or deactivated."""
+
+    code = "has_booked_work"
+
+
 class InvalidTransition(DomainError):
     """Job status change is not allowed from the current state."""
 

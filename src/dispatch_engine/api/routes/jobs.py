@@ -154,3 +154,29 @@ async def transition_job(
 async def complete_job(job_id: UUID, repo: Repository, principal: CurrentPrincipal) -> JobRead:
     """Kept for existing clients; same as transition to completed."""
     return await transition_job(job_id, TransitionRequest(to=JobStatus.COMPLETED), repo, principal)
+
+
+@router.put("/{job_id}", dependencies=staff_only)
+async def update_job(job_id: UUID, payload: JobCreate, repo: Repository) -> JobRead:
+    """Replace a waiting or booked job's details; a booked one must still fit (409)."""
+    # Technician before job, the lock order every writer follows.
+    seen = await _job_or_404(repo, job_id)
+    holder = seen.technician_id
+    technician = await repo.get_technician(holder, for_update=True) if holder else None
+    job = await _job_or_404(repo, job_id, for_update=True)
+    if job.technician_id != holder:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="the job just moved, reload it")
+    booked = booked_by_technician(await repo.list_open_jobs()).get(holder, []) if holder else []
+    job.revise(payload.to_domain(), technician, booked)
+    await repo.update_job(job)
+    await repo.commit()
+    return JobRead.from_domain(job)
+
+
+@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=staff_only)
+async def delete_job(job_id: UUID, repo: Repository) -> None:
+    """Take a waiting or cancelled job off the board; its history is kept."""
+    job = await _job_or_404(repo, job_id, for_update=True)
+    job.ensure_removable()
+    await repo.delete_job(job)
+    await repo.commit()

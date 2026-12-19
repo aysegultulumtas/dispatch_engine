@@ -50,6 +50,7 @@ class TechnicianRow(TimestampedRow, Base):
     shift_start: Mapped[time] = mapped_column(Time, server_default=text("'08:00'"))
     shift_end: Mapped[time] = mapped_column(Time, server_default=text("'17:00'"))
     active: Mapped[bool] = mapped_column(server_default=text("true"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     jobs: Mapped[list[JobRow]] = relationship(back_populates="technician")
 
@@ -82,6 +83,7 @@ class JobRow(TimestampedRow, Base):
     notes: Mapped[str | None] = mapped_column(String(1000))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     technician: Mapped[TechnicianRow | None] = relationship(back_populates="jobs")
 

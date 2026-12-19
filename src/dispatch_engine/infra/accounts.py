@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .orm import AccountRow, SessionRow
@@ -76,6 +76,9 @@ class AccountStore(Protocol):
         """The active account behind an unexpired session token."""
 
     async def close_session(self, token: str) -> None: ...
+
+    async def deactivate_technician(self, technician_id: UUID) -> None:
+        """Their sign-in stops working, open sessions included."""
 
     async def purge_expired_sessions(self, now: datetime) -> int: ...
 
@@ -156,6 +159,15 @@ class PostgresAccountStore:
             await session.execute(delete(SessionRow).where(SessionRow.token_hash == _digest(token)))
             await session.commit()
 
+    async def deactivate_technician(self, technician_id: UUID) -> None:
+        async with self._session_maker() as session:
+            await session.execute(
+                update(AccountRow)
+                .where(AccountRow.technician_id == technician_id)
+                .values(active=False)
+            )
+            await session.commit()
+
     async def purge_expired_sessions(self, now: datetime) -> int:
         async with self._session_maker() as session:
             result = await session.execute(delete(SessionRow).where(SessionRow.expires_at <= now))
@@ -193,6 +205,11 @@ class InMemoryAccountStore:
 
     async def close_session(self, token: str) -> None:
         self._sessions.pop(_digest(token), None)
+
+    async def deactivate_technician(self, technician_id: UUID) -> None:
+        for email, (account, digest) in list(self._accounts.items()):
+            if account.technician_id == technician_id:
+                self._accounts[email] = (replace(account, active=False), digest)
 
     async def purge_expired_sessions(self, now: datetime) -> int:
         stale = [k for k, (_, expiry) in self._sessions.items() if expiry <= now]
