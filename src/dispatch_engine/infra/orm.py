@@ -55,6 +55,20 @@ class TechnicianRow(TimestampedRow, Base):
     jobs: Mapped[list[JobRow]] = relationship(back_populates="technician")
 
 
+class CustomerRow(TimestampedRow, Base):
+    __tablename__ = "customers"
+    __table_args__ = (CheckConstraint("(lat IS NULL) = (lng IS NULL)", name="lat_lng_together"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(100))
+    phone: Mapped[str | None] = mapped_column(String(30))
+    address: Mapped[str | None] = mapped_column(String(200))
+    lat: Mapped[float | None]
+    lng: Mapped[float | None]
+    notes: Mapped[str | None] = mapped_column(String(1000))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class JobRow(TimestampedRow, Base):
     __tablename__ = "jobs"
     __table_args__ = (
@@ -78,6 +92,7 @@ class JobRow(TimestampedRow, Base):
     lat: Mapped[float | None]
     lng: Mapped[float | None]
     address: Mapped[str | None] = mapped_column(String(200))
+    customer_id: Mapped[UUID | None] = mapped_column(ForeignKey("customers.id"), index=True)
     customer_name: Mapped[str | None] = mapped_column(String(100))
     customer_phone: Mapped[str | None] = mapped_column(String(30))
     notes: Mapped[str | None] = mapped_column(String(1000))

@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from dispatch_engine.domain import (
+    Customer,
     DispatchRun,
     DispatchRunStatus,
     GeoPoint,
@@ -130,6 +131,53 @@ class TechnicianRead(BaseModel):
         )
 
 
+class CustomerCreate(RequestModel):
+    name: NonEmptyStr
+    phone: Annotated[str, Field(max_length=30)] | None = None
+    address: Annotated[str, Field(max_length=200)] | None = None
+    lat: Latitude | None = None
+    lng: Longitude | None = None
+    notes: Annotated[str, Field(max_length=1000)] | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        _both_or_neither(self.lat, self.lng, "lat and lng")
+        return self
+
+    def to_domain(self) -> Customer:
+        return Customer(
+            name=self.name,
+            phone=self.phone,
+            address=self.address,
+            location=GeoPoint(self.lat, self.lng)
+            if self.lat is not None and self.lng is not None
+            else None,
+            notes=self.notes,
+        )
+
+
+class CustomerRead(BaseModel):
+    id: UUID
+    name: str
+    phone: str | None
+    address: str | None
+    lat: float | None
+    lng: float | None
+    notes: str | None
+
+    @classmethod
+    def from_domain(cls, c: Customer) -> "CustomerRead":
+        return cls(
+            id=c.id,
+            name=c.name,
+            phone=c.phone,
+            address=c.address,
+            lat=c.location.lat if c.location else None,
+            lng=c.location.lng if c.location else None,
+            notes=c.notes,
+        )
+
+
 class JobCreate(RequestModel):
     title: Annotated[str, Field(min_length=1, max_length=200)]
     skill: NonEmptyStr
@@ -140,6 +188,7 @@ class JobCreate(RequestModel):
     lat: Latitude | None = None
     lng: Longitude | None = None
     address: Annotated[str, Field(max_length=200)] | None = None
+    customer_id: UUID | None = None  # links the record; the fields below are this visit's
     customer_name: Annotated[str, Field(max_length=100)] | None = None
     customer_phone: Annotated[str, Field(max_length=30)] | None = None
     notes: Annotated[str, Field(max_length=1000)] | None = None
@@ -165,6 +214,7 @@ class JobCreate(RequestModel):
             if self.lat is not None and self.lng is not None
             else None,
             address=self.address,
+            customer_id=self.customer_id,
             customer_name=self.customer_name,
             customer_phone=self.customer_phone,
             notes=self.notes,
@@ -184,6 +234,7 @@ class JobRead(BaseModel):
     lat: float | None
     lng: float | None
     address: str | None
+    customer_id: UUID | None
     customer_name: str | None
     customer_phone: str | None
     notes: str | None
@@ -206,6 +257,7 @@ class JobRead(BaseModel):
             lat=j.location.lat if j.location else None,
             lng=j.location.lng if j.location else None,
             address=j.address,
+            customer_id=j.customer_id,
             customer_name=j.customer_name,
             customer_phone=j.customer_phone,
             notes=j.notes,

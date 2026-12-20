@@ -24,6 +24,7 @@ from dispatch_engine.api.ratelimit import rate_limit
 from dispatch_engine.domain import (
     OPERATING_TZ,
     Assignment,
+    Customer,
     DispatchRun,
     GeoPoint,
     Job,
@@ -512,3 +513,25 @@ async def test_removed_rows_vanish_from_every_read_but_keep_their_history(
     assert await store.account_for(token) is not None
     await store.deactivate_technician(ada.id)
     assert await store.account_for(token) is None
+
+
+async def test_customers_are_stored_linked_to_jobs_and_soft_deleted(
+    session: AsyncSession,
+) -> None:
+    repo = PostgresRepository(session, actor="test")
+    home = GeoPoint(41.0, 29.0)
+    customer = await repo.add_customer(Customer(name="Deniz", phone="1", location=home))
+    job = await repo.add_job(Job(title="t", skill="hvac", customer_id=customer.id))
+    await repo.commit()
+
+    stored = await repo.get_customer(customer.id, for_update=True)
+    assert stored is not None
+    assert (stored.name, stored.phone, stored.location) == ("Deniz", "1", home)
+    assert [j.id for j in await repo.list_jobs_for_customer(customer.id)] == [job.id]
+
+    await repo.delete_customer(stored)
+    await repo.commit()
+    assert await repo.get_customer(customer.id) is None
+    assert await repo.list_customers() == []
+    kept = await repo.get_job(job.id)
+    assert kept is not None and kept.customer_id == customer.id

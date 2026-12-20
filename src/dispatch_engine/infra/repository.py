@@ -4,7 +4,7 @@ so routes can depend on the shape without caring which backend is behind it.
 Unit of work: add_*/update_* stage changes; nothing is durable until commit().
 A use case that reads with for_update=True holds those rows until it commits, so
 two requests can never both decide on the same technician's free time. Lock
-order is always technicians before jobs, which rules out deadlocks between
+order is always customers, then technicians, then jobs, which rules out deadlocks between
 requests and the batch worker. PostgresRepository also queues every writing
 transaction behind one lock taken before those (see its lock_writes), so the
 live feed's seq order is commit order.
@@ -14,7 +14,14 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from dispatch_engine.domain import DispatchRun, DispatchRunStatus, Job, JobEvent, Technician
+from dispatch_engine.domain import (
+    Customer,
+    DispatchRun,
+    DispatchRunStatus,
+    Job,
+    JobEvent,
+    Technician,
+)
 
 # Keyset cursor position: list_* return rows ordered by (created_at, id) and
 # `after` resumes strictly past this pair. limit=None means everything (the
@@ -35,6 +42,17 @@ class Repository(Protocol):
     async def update_technician(self, technician: Technician) -> None: ...
     # Soft delete: hidden from every read from here on, the row and history stay.
     async def delete_technician(self, technician: Technician) -> None: ...
+
+    async def add_customer(self, customer: Customer) -> Customer: ...
+    async def get_customer(
+        self, customer_id: UUID, *, for_update: bool = False
+    ) -> Customer | None: ...
+    async def list_customers(
+        self, limit: int | None = None, after: Keyset | None = None
+    ) -> list[Customer]: ...
+    async def update_customer(self, customer: Customer) -> None: ...
+    async def delete_customer(self, customer: Customer) -> None: ...  # soft delete
+    async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]: ...
 
     async def add_job(self, job: Job) -> Job: ...
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None: ...

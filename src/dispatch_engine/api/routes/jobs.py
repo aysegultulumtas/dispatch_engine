@@ -50,8 +50,16 @@ async def _job_or_404(
     return job
 
 
+async def _known_customer(repo: RepositoryProtocol, customer_id: UUID | None) -> None:
+    """A job may only point at a customer that exists; locked, so it cannot be
+    removed between this check and the commit."""
+    if customer_id and await repo.get_customer(customer_id, for_update=True) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="customer not found")
+
+
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=staff_only)
 async def create_job(payload: JobCreate, repo: Repository) -> JobRead:
+    await _known_customer(repo, payload.customer_id)
     job = await repo.add_job(payload.to_domain())
     await repo.commit()
     return JobRead.from_domain(job)
@@ -159,7 +167,8 @@ async def complete_job(job_id: UUID, repo: Repository, principal: CurrentPrincip
 @router.put("/{job_id}", dependencies=staff_only)
 async def update_job(job_id: UUID, payload: JobCreate, repo: Repository) -> JobRead:
     """Replace a waiting or booked job's details; a booked one must still fit (409)."""
-    # Technician before job, the lock order every writer follows.
+    # Customer, technician, job: the lock order every writer follows.
+    await _known_customer(repo, payload.customer_id)
     seen = await _job_or_404(repo, job_id)
     holder = seen.technician_id
     technician = await repo.get_technician(holder, for_update=True) if holder else None

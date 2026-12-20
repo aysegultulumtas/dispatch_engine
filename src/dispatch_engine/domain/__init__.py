@@ -1,6 +1,7 @@
 from .engine import Booked, DispatchEngine, Plan
 from .exceptions import (
     CapacityExceeded,
+    CustomerHasOpenJobs,
     DomainError,
     HasBookedWork,
     InvalidTransition,
@@ -13,7 +14,9 @@ from .explain import Leg, RunReport, Unplaced, UnplacedReason, explain_unplaced,
 from .geo import GeoPoint, distance_km, travel_minutes
 from .models import (
     OPEN_STATUSES,
+    UNFINISHED_STATUSES,
     Assignment,
+    Customer,
     DispatchRun,
     DispatchRunStatus,
     Job,
@@ -37,9 +40,12 @@ from .scheduling import (
 __all__ = [
     "OPEN_STATUSES",
     "OPERATING_TZ",
+    "UNFINISHED_STATUSES",
     "Assignment",
     "Booked",
     "CapacityExceeded",
+    "Customer",
+    "CustomerHasOpenJobs",
     "DispatchEngine",
     "DispatchRun",
     "DispatchRunStatus",

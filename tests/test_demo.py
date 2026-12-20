@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from dispatch_engine.demo.seed import JOB_COUNT, build_demo, default_day
+from dispatch_engine.demo.seed import JOB_COUNT, build_demo, default_day, demo_customers
 from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, booked_by_technician
 
 DAY = date(2026, 12, 7)
@@ -64,3 +64,13 @@ def test_the_published_gain_over_the_nearest_technician_holds(seed: int) -> None
     report, booked = plan.report, len(plan.assignments)
     assert booked >= report.baseline_placed
     assert report.drive_minutes / booked < report.baseline_drive_minutes / report.baseline_placed
+
+
+def test_every_demo_job_belongs_to_one_customer_with_their_phone() -> None:
+    _, jobs = build_demo(DAY)
+    customers = {c.id: c for c in demo_customers(jobs)}
+    assert len({c.name for c in customers.values()}) == len(customers)
+    for job in jobs:
+        assert job.customer_id is not None
+        customer = customers[job.customer_id]
+        assert (job.customer_name, job.customer_phone) == (customer.name, customer.phone)

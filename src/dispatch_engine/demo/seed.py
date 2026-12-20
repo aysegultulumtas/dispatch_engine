@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch_engine.domain import (
     OPERATING_TZ,
+    Customer,
     DispatchEngine,
     GeoPoint,
     Job,
@@ -181,11 +182,31 @@ def build_demo(day: date, seed: int = SEED) -> tuple[list[Technician], list[Job]
     return technicians, jobs
 
 
+def demo_customers(jobs: list[Job]) -> list[Customer]:
+    """One record per name among the day's jobs, and each job linked to it. A name
+    that comes up again is the same person with another address, one phone."""
+    by_name: dict[str, Customer] = {}
+    for job in jobs:
+        assert job.customer_name is not None
+        customer = by_name.setdefault(
+            job.customer_name,
+            Customer(
+                name=job.customer_name,
+                phone=job.customer_phone,
+                address=job.address,
+                location=job.location,
+            ),
+        )
+        job.customer_id, job.customer_phone = customer.id, customer.phone
+    return list(by_name.values())
+
+
 _WIPE = (
     "DELETE FROM sessions",
     "DELETE FROM users WHERE role <> 'admin'",
     "DELETE FROM job_events",
     "DELETE FROM jobs",
+    "DELETE FROM customers",
     "DELETE FROM technicians",
     "DELETE FROM dispatch_runs",
     "DELETE FROM idempotency_keys",
@@ -202,6 +223,8 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
     technicians, jobs = build_demo(day)
     for technician in technicians:
         await repo.add_technician(technician)
+    for customer in demo_customers(jobs):
+        await repo.add_customer(customer)
     for job in jobs:
         await repo.add_job(job)
 

@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from .exceptions import (
     CapacityExceeded,
+    CustomerHasOpenJobs,
     HasBookedWork,
     InvalidTransition,
     ScheduleConflict,
@@ -49,6 +50,9 @@ class JobStatus(StrEnum):
 
 # A technician is committed to these; they hold a slot and block time on the schedule.
 OPEN_STATUSES = frozenset({JobStatus.ASSIGNED, JobStatus.EN_ROUTE, JobStatus.ON_SITE})
+
+# Work still ahead of us: waiting or booked, not finished or called off.
+UNFINISHED_STATUSES = OPEN_STATUSES | {JobStatus.PENDING}
 
 # Field progress and closing. Assigning, re-assigning and un-assigning carry a
 # technician and a time, so they are their own methods (assign_to / unassign).
@@ -95,6 +99,7 @@ class Job:
     window: TimeWindow | None = None
     location: GeoPoint | None = None
     address: str | None = None
+    customer_id: UUID | None = None  # the Customer record, when there is one
     customer_name: str | None = None
     customer_phone: str | None = None
     notes: str | None = None
@@ -129,6 +134,7 @@ class Job:
             self.window,
             self.location,
             self.address,
+            self.customer_id,
             self.customer_name,
             self.customer_phone,
             self.notes,
@@ -150,9 +156,23 @@ class Job:
         self.window = updated.window
         self.location = updated.location
         self.address = updated.address
+        self.customer_id = updated.customer_id
         self.customer_name = updated.customer_name
         self.customer_phone = updated.customer_phone
         self.notes = updated.notes
+
+    def follow_customer(self, before: Customer, after: Customer) -> bool:
+        """Pick up a corrected name or phone if this job is still ahead and still
+        carries the old one (a different contact for the site stays). The address
+        is part of the booking and does not move. True if something changed."""
+        if self.status not in UNFINISHED_STATUSES:
+            return False
+        name = after.name if self.customer_name == before.name else self.customer_name
+        phone = after.phone if self.customer_phone == before.phone else self.customer_phone
+        if (name, phone) == (self.customer_name, self.customer_phone):
+            return False
+        self.customer_name, self.customer_phone = name, phone
+        return True
 
     def ensure_removable(self) -> None:
         if self.status in OPEN_STATUSES:
@@ -181,6 +201,34 @@ class Job:
 
     def complete(self) -> None:
         self.transition_to(JobStatus.COMPLETED)
+
+
+@dataclass
+class Customer:
+    """Someone we visit, kept so their details are typed once. A job copies them
+    when it is booked and keeps its copy: history says what was true then."""
+
+    name: str
+    id: UUID = field(default_factory=uuid4)
+    phone: str | None = None
+    address: str | None = None
+    location: GeoPoint | None = None
+    notes: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def revise(self, updated: Customer, jobs: Sequence[Job]) -> list[Job]:
+        """Take over `updated`'s details; returns the jobs that changed with them."""
+        changed = [job for job in jobs if job.follow_customer(self, updated)]
+        self.name = updated.name
+        self.phone = updated.phone
+        self.address = updated.address
+        self.location = updated.location
+        self.notes = updated.notes
+        return changed
+
+    def ensure_removable(self, jobs: Sequence[Job]) -> None:
+        if ahead := sum(job.status in UNFINISHED_STATUSES for job in jobs):
+            raise CustomerHasOpenJobs(f"{self.name} still has {ahead} unfinished job(s)")
 
 
 class JobEventKind(StrEnum):

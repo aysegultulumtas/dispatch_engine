@@ -37,6 +37,12 @@ class HasBookedWork(DomainError):
     code = "has_booked_work"
 
 
+class CustomerHasOpenJobs(DomainError):
+    """The customer still has work waiting or booked, so cannot be removed."""
+
+    code = "customer_has_open_jobs"
+
+
 class InvalidTransition(DomainError):
     """Job status change is not allowed from the current state."""
 

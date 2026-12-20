@@ -17,6 +17,7 @@ from sqlalchemy.orm import SessionTransaction, selectinload
 from dispatch_engine.domain import (
     OPEN_STATUSES,
     Assignment,
+    Customer,
     DispatchRun,
     DispatchRunStatus,
     GeoPoint,
@@ -32,7 +33,7 @@ from dispatch_engine.domain import (
     UnplacedReason,
 )
 
-from .orm import DispatchRunRow, JobEventRow, JobRow, TechnicianRow
+from .orm import CustomerRow, DispatchRunRow, JobEventRow, JobRow, TechnicianRow
 from .repository import Keyset
 
 _FINISHED = (DispatchRunStatus.SUCCEEDED.value, DispatchRunStatus.FAILED.value)
@@ -59,6 +60,29 @@ def _technician_to_domain(row: TechnicianRow) -> Technician:
     )
 
 
+def _customer_to_domain(row: CustomerRow) -> Customer:
+    return Customer(
+        id=row.id,
+        name=row.name,
+        phone=row.phone,
+        address=row.address,
+        location=GeoPoint(row.lat, row.lng)
+        if row.lat is not None and row.lng is not None
+        else None,
+        notes=row.notes,
+        created_at=row.created_at,
+    )
+
+
+def _write_customer(row: CustomerRow, customer: Customer) -> None:
+    row.name = customer.name
+    row.phone = customer.phone
+    row.address = customer.address
+    row.lat = customer.location.lat if customer.location else None
+    row.lng = customer.location.lng if customer.location else None
+    row.notes = customer.notes
+
+
 def _job_to_domain(row: JobRow) -> Job:
     return Job(
         id=row.id,
@@ -73,6 +97,7 @@ def _job_to_domain(row: JobRow) -> Job:
         if row.lat is not None and row.lng is not None
         else None,
         address=row.address,
+        customer_id=row.customer_id,
         customer_name=row.customer_name,
         customer_phone=row.customer_phone,
         notes=row.notes,
@@ -94,6 +119,7 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.lat = job.location.lat if job.location else None
     row.lng = job.location.lng if job.location else None
     row.address = job.address
+    row.customer_id = job.customer_id
     row.customer_name = job.customer_name
     row.customer_phone = job.customer_phone
     row.notes = job.notes
@@ -212,6 +238,10 @@ def _technicians() -> Select[tuple[TechnicianRow]]:
     return stmt.where(TechnicianRow.deleted_at.is_(None))
 
 
+def _customers() -> Select[tuple[CustomerRow]]:
+    return select(CustomerRow).where(CustomerRow.deleted_at.is_(None))
+
+
 def _jobs() -> Select[tuple[JobRow]]:
     return select(JobRow).where(JobRow.deleted_at.is_(None))
 
@@ -292,6 +322,52 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"technician {technician.id} not found")
         row.deleted_at = datetime.now(UTC)
+
+    async def add_customer(self, customer: Customer) -> Customer:
+        await self.lock_writes()
+        row = CustomerRow(id=customer.id, created_at=customer.created_at)
+        _write_customer(row, customer)
+        self._session.add(row)
+        await self._session.flush()
+        return customer
+
+    async def get_customer(self, customer_id: UUID, *, for_update: bool = False) -> Customer | None:
+        stmt = _customers().where(CustomerRow.id == customer_id)
+        if for_update:
+            await self.lock_writes()
+            stmt = stmt.with_for_update()
+        row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
+        return _customer_to_domain(row) if row else None
+
+    async def list_customers(
+        self, limit: int | None = None, after: Keyset | None = None
+    ) -> list[Customer]:
+        stmt = _customers().order_by(CustomerRow.created_at, CustomerRow.id)
+        if after is not None:
+            stmt = stmt.where(tuple_(CustomerRow.created_at, CustomerRow.id) > after)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_customer_to_domain(row) for row in rows]
+
+    async def update_customer(self, customer: Customer) -> None:
+        await self.lock_writes()
+        row = await self._session.get(CustomerRow, customer.id)
+        if row is None:
+            raise ValueError(f"customer {customer.id} not found")
+        _write_customer(row, customer)
+
+    async def delete_customer(self, customer: Customer) -> None:
+        await self.lock_writes()
+        row = await self._session.get(CustomerRow, customer.id)
+        if row is None:
+            raise ValueError(f"customer {customer.id} not found")
+        row.deleted_at = datetime.now(UTC)
+
+    async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]:
+        stmt = _jobs().where(JobRow.customer_id == customer_id)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_job_to_domain(row) for row in rows]
 
     async def add_job(self, job: Job) -> Job:
         await self.lock_writes()

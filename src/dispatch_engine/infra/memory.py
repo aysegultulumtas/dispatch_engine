@@ -8,6 +8,7 @@ from typing import Protocol
 from uuid import UUID
 
 from dispatch_engine.domain import (
+    Customer,
     DispatchRun,
     DispatchRunStatus,
     Job,
@@ -37,6 +38,7 @@ def _page[T: _HasKeyset](items: Iterable[T], limit: int | None, after: Keyset | 
 class InMemoryRepository:
     def __init__(self, actor: str = "api") -> None:
         self._actor = actor
+        self._customers: dict[UUID, Customer] = {}
         self._technicians: dict[UUID, Technician] = {}
         self._jobs: dict[UUID, Job] = {}
         # last persisted (status, technician, start) per job, to spot a change
@@ -76,6 +78,27 @@ class InMemoryRepository:
 
     async def delete_technician(self, technician: Technician) -> None:
         del self._technicians[technician.id]
+
+    async def add_customer(self, customer: Customer) -> Customer:
+        self._customers[customer.id] = customer
+        return customer
+
+    async def get_customer(self, customer_id: UUID, *, for_update: bool = False) -> Customer | None:
+        return self._customers.get(customer_id)
+
+    async def list_customers(
+        self, limit: int | None = None, after: Keyset | None = None
+    ) -> list[Customer]:
+        return _page(self._customers.values(), limit, after)
+
+    async def update_customer(self, customer: Customer) -> None:
+        self._customers[customer.id] = customer
+
+    async def delete_customer(self, customer: Customer) -> None:
+        del self._customers[customer.id]
+
+    async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]:
+        return [j for j in self._jobs.values() if j.customer_id == customer_id]
 
     async def add_job(self, job: Job) -> Job:
         self._jobs[job.id] = job

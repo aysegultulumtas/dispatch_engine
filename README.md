@@ -244,7 +244,11 @@ the root so probes never depend on an API version.
 | GET    | `/v1/technicians`               | includes current `load`; paginated              |
 | PUT    | `/v1/technicians/{id}`          | replace the details; `409` if booked work would break |
 | DELETE | `/v1/technicians/{id}`          | only with nothing booked; ends their sign-in    |
-| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_*?, notes?}` |
+| POST   | `/v1/customers`                 | `{name, phone?, address?, lat?, lng?, notes?}`  |
+| GET    | `/v1/customers`                 | paginated                                       |
+| PUT    | `/v1/customers/{id}`            | a new name or phone also reaches their unfinished jobs that carried the old one |
+| DELETE | `/v1/customers/{id}`            | only with no unfinished job; past jobs stay     |
+| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?}` |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
 | DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
