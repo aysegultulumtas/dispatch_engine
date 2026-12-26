@@ -30,6 +30,11 @@ available on request).
   why each job landed where it did, and why the rest is still waiting.
 - Changes made elsewhere (another dispatcher, a technician in the field) show
   up without a reload.
+- Jobs, technicians and customers can be added, edited and removed. A change
+  that would break a booked job (a skill it needs, a shift it no longer fits)
+  is refused with the reason, and a job's edits are kept in its history.
+- Saved customers with their job history, and a report of jobs by status,
+  technician, skill and customer with a CSV export.
 
 ![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
 
