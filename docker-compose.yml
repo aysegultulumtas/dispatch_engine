@@ -56,9 +56,11 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
       interval: 10s
-      timeout: 3s
+      # The 1 GB demo server needs over a minute to bring the API up while the
+      # worker starts beside it; the check itself starts a Python process.
+      timeout: 10s
       retries: 5
-      start_period: 10s
+      start_period: 90s
     restart: unless-stopped
 
   worker:
