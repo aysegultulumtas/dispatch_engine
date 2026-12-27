@@ -2,14 +2,15 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from dispatch_engine.domain import Customer
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
+from ..csv_import import CSV_BODY, customers_in
 from ..deps import Repository
 from ..pagination import PageParams
-from ..schemas import CustomerCreate, CustomerRead
+from ..schemas import CustomerCreate, CustomerRead, ImportResult
 from ..security import require_staff
 
 router = APIRouter(prefix="/customers", tags=["customers"], dependencies=[Depends(require_staff)])
@@ -35,6 +36,26 @@ async def list_customers(
 ) -> list[CustomerRead]:
     customers = await repo.list_customers(limit=page.fetch_limit, after=page.after)
     return [CustomerRead.from_domain(c) for c in page.apply(customers, response)]
+
+
+@router.post("/import/preview", openapi_extra=CSV_BODY)
+async def preview_customer_import(request: Request, repo: Repository) -> ImportResult:
+    """What importing this CSV file would add. Writes nothing."""
+    _, result = customers_in(await request.body(), await repo.list_customers())
+    return result
+
+
+@router.post("/import", openapi_extra=CSV_BODY)
+async def import_customers(request: Request, repo: Repository) -> ImportResult:
+    """Add a CSV file's customers in one transaction. Bad rows and rows already
+    registered are left out and listed, so the file can be fixed and sent again."""
+    raw = await request.body()
+    await repo.lock_writes()  # two imports at once must not both add a row
+    new, result = customers_in(raw, await repo.list_customers())
+    for customer in new:
+        await repo.add_customer(customer)
+    await repo.commit()
+    return result
 
 
 @router.put("/{customer_id}")

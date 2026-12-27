@@ -11,9 +11,11 @@ from dispatch_engine.infra.accounts import (
 )
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
+from ..csv_import import CSV_BODY, technicians_in
 from ..deps import Repository
 from ..pagination import PageParams
 from ..schemas import (
+    ImportResult,
     TechnicianCreate,
     TechnicianLoginRead,
     TechnicianLoginSet,
@@ -60,6 +62,26 @@ async def list_technicians(
 ) -> list[TechnicianRead]:
     technicians = await repo.list_technicians(limit=page.fetch_limit, after=page.after)
     return [TechnicianRead.from_domain(t) for t in page.apply(technicians, response)]
+
+
+@router.post("/import/preview", openapi_extra=CSV_BODY)
+async def preview_technician_import(request: Request, repo: Repository) -> ImportResult:
+    """What importing this CSV file would add. Writes nothing."""
+    _, result = technicians_in(await request.body(), await repo.list_technicians())
+    return result
+
+
+@router.post("/import", openapi_extra=CSV_BODY)
+async def import_technicians(request: Request, repo: Repository) -> ImportResult:
+    """Add a CSV file's technicians in one transaction, without sign-ins. Bad rows
+    and names already registered are left out and listed."""
+    raw = await request.body()
+    await repo.lock_writes()  # two imports at once must not both add a row
+    new, result = technicians_in(raw, await repo.list_technicians())
+    for technician in new:
+        await repo.add_technician(technician)
+    await repo.commit()
+    return result
 
 
 @router.put("/{technician_id}")

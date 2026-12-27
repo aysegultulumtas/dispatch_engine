@@ -20,6 +20,7 @@ from dispatch_engine.infra.queue import REDIS_URL
 from dispatch_engine.infra.ratelimit import RedisTokenBucket
 from dispatch_engine.observability import RequestIdMiddleware, configure_logging, configure_tracing
 
+from .csv_import import ImportRejected
 from .idempotency import IdempotencyMiddleware
 from .ratelimit import rate_limit
 from .routes import admin, auth, customers, dispatch_runs, events, jobs, me, technicians
@@ -92,6 +93,12 @@ def create_app() -> FastAPI:
         # surrogate pair cannot be written as JSON: the 422 itself became a 500.
         errors = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
         return JSONResponse(status_code=422, content={"detail": errors})
+
+    @app.exception_handler(ImportRejected)
+    async def import_rejected_handler(_: Request, exc: ImportRejected) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code, content={"detail": str(exc), "code": exc.code}
+        )
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:

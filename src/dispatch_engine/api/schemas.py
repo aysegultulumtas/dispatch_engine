@@ -12,6 +12,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from dispatch_engine.domain import (
     Customer,
@@ -86,7 +87,7 @@ class TechnicianCreate(RequestModel):
         if self.shift_start.tzinfo or self.shift_end.tzinfo:
             raise ValueError("shift times are wall-clock times, without an offset")
         if self.shift_end <= self.shift_start:
-            raise ValueError("shift_end must be after shift_start")
+            raise PydanticCustomError("shift_order", "shift_end must be after shift_start")
         return self
 
     def to_domain(self) -> Technician:
@@ -176,6 +177,29 @@ class CustomerRead(BaseModel):
             lng=c.location.lng if c.location else None,
             notes=c.notes,
         )
+
+
+class ImportRowError(BaseModel):
+    row: int  # as the spreadsheet numbers it: the header is row 1
+    column: str | None  # the header as the file writes it; null for the whole row
+    code: str  # stable and machine-readable; `message` is for people
+    message: str
+
+
+class ImportSkippedRow(BaseModel):
+    row: int
+    name: str
+
+
+class ImportResult(BaseModel):
+    """What an import added, or what a preview says it would add."""
+
+    added: int
+    names: list[str]  # the first few, to check the file was read correctly
+    without_location: int  # added records with no point on the map
+    skipped: list[ImportSkippedRow]  # already registered, or repeated in the file
+    errors: list[ImportRowError]
+    ignored_columns: list[str]
 
 
 class JobCreate(RequestModel):

@@ -48,6 +48,9 @@ class InMemoryRepository:
         self._dispatch_runs: dict[UUID, DispatchRun] = {}
         self._run_updated_at: dict[UUID, datetime] = {}  # mirrors the updated_at column
 
+    async def lock_writes(self) -> None:
+        pass  # one caller at a time already
+
     async def commit(self) -> None:
         pass
 

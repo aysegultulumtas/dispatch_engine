@@ -31,6 +31,9 @@ Keyset = tuple[datetime, UUID]
 
 class Repository(Protocol):
     async def commit(self) -> None: ...
+    # Queue this unit of work behind every other writer until commit, for a use
+    # case that must read a whole list before it adds to it.
+    async def lock_writes(self) -> None: ...
 
     async def add_technician(self, technician: Technician) -> Technician: ...
     async def get_technician(

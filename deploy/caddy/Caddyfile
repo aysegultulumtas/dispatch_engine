@@ -14,6 +14,10 @@
 
 	@api path /v1/* /health /ready /docs /openapi.json
 	handle @api {
+		# Nothing the API takes is larger (a CSV import is at most 1 MB).
+		request_body {
+			max_size 2MB
+		}
 		reverse_proxy api:8000
 	}
 

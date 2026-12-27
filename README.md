@@ -35,6 +35,8 @@ available on request).
   is refused with the reason, and a job's edits are kept in its history.
 - Saved customers with their job history, and a report of jobs by status,
   technician, skill and customer with a CSV export.
+- The team and the customer list can be loaded from a spreadsheet (CSV), with a
+  preview that says which rows are left out and why.
 
 ![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
 
@@ -256,6 +258,8 @@ the root so probes never depend on an API version.
 | GET    | `/v1/customers`                 | paginated                                       |
 | PUT    | `/v1/customers/{id}`            | a new name or phone also reaches their unfinished jobs that carried the old one |
 | DELETE | `/v1/customers/{id}`            | only with no unfinished job; past jobs stay     |
+| POST   | `/v1/technicians/import`, `/v1/customers/import` | a CSV body (at most 1 MB, 5,000 rows, Turkish or English headers); adds the new rows, reports the others by row and column |
+| POST   | `.../import/preview`            | the same report, writing nothing                |
 | POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?}` |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
@@ -456,7 +460,8 @@ This is a pilot-sized product: one company, one city, a small crew.
   it with a pilot.
 - **Backups stay on the server.** The production stack dumps the database
   daily and keeps 14 days, which covers a bad migration or a mistaken delete,
-  not the loss of the machine.
+  not the loss of the machine
+  unless the dumps are copied off it (`deploy/pull-backup.sh`).
 - **Accounts are local, one organisation.** No SSO/OAuth, no password reset by
   email (a dispatcher sets a technician a new one), no multi-tenancy. The
   machine API key is a single shared secret with full access.

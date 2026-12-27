@@ -309,6 +309,34 @@ async def test_concurrent_assignments_cannot_double_book_a_technician(
     assert len(open_jobs) == 1
 
 
+async def test_two_imports_at_once_add_each_customer_once(session: AsyncSession) -> None:
+    """Both read the customer list before adding to it: without the write lock
+    both would find it empty and add the same rows."""
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    rows = "".join(f"Müşteri {i};0532 000 00 {i:02d}\n" for i in range(20))
+    file = f"Ad;Telefon\n{rows}".encode()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        responses = await asyncio.gather(
+            client.post("/v1/customers/import", content=file),
+            client.post("/v1/customers/import", content=file),
+        )
+
+    assert sorted(r.json()["added"] for r in responses) == [0, 20]
+    customers = await PostgresRepository(session, actor="test").list_customers()
+    assert len(customers) == 20
+
+
 async def test_account_store_sessions_expire_and_close(session: AsyncSession) -> None:
     store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))
     person = await store.add(
