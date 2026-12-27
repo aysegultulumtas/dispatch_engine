@@ -8,9 +8,17 @@
 # on the compose network alone. Secrets come from .env.prod, which is never
 # committed (.env.prod.example lists what it needs). See docs/deploy.md.
 
+# Docker keeps a container's log forever unless told to rotate it.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-backend: &backend
   build: !reset null
   image: ghcr.io/aysegultulumtas/dispatch-engine:${BACKEND_TAG:-main}
+  logging: *logging
 
 x-secrets: &secrets
   DATABASE_URL: postgresql+asyncpg://dispatch:${POSTGRES_PASSWORD:?set in .env.prod}@postgres:5432/dispatch
@@ -23,9 +31,11 @@ services:
     ports: !reset []
     volumes: !override
       - pgdata:/var/lib/postgresql/data  # no test database here
+    logging: *logging
 
   redis:
     ports: !reset []
+    logging: *logging
 
   migrate:
     <<: *backend
@@ -53,6 +63,7 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    logging: *logging
 
   caddy:
     build: ./deploy/caddy
@@ -72,10 +83,11 @@ services:
       ui:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
 
   # A dump of the database at start and every 24 hours, kept for 14 days. It
   # covers a bad migration or a mistaken delete, not the loss of the server:
-  # copy the dumps elsewhere for that. Restoring: docs/deploy.md.
+  # deploy/pull-backup.sh copies it elsewhere, deploy/restore.sh brings it back.
   backup:
     image: postgres:16
     environment:
@@ -105,6 +117,7 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   backups:

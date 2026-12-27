@@ -423,6 +423,10 @@ class PasswordChange(RequestModel):
     new_password: NewPassword
 
 
+class DemoStatus(BaseModel):
+    demo: bool
+
+
 class AccountRead(BaseModel):
     """The signed-in caller. `id`/`email` are null for the API key."""
 

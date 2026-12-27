@@ -30,7 +30,7 @@ from dispatch_engine.domain import (
     TimeWindow,
 )
 from dispatch_engine.infra.accounts import Role, hash_password
-from dispatch_engine.infra.orm import AccountRow
+from dispatch_engine.infra.orm import AccountRow, CustomerRow, JobRow, TechnicianRow
 from dispatch_engine.infra.postgres import PostgresRepository
 
 SEED = 2026
@@ -268,13 +268,24 @@ async def demo_loaded_at(session: AsyncSession) -> datetime | None:
     """When the demo was last loaded, or None if this is not a demo database.
 
     The interlock for every automatic or remote reset: the same image runs a
-    pilot, and a pilot's database never has the demo dispatcher account, so
-    nothing but the explicit command line can wipe real data.
+    pilot, and a pilot's database never has the demo dispatcher account.
     """
     found = await session.execute(
         select(AccountRow.created_at).where(AccountRow.email == DEMO_DISPATCHER_EMAIL)
     )
     return found.scalar_one_or_none()
+
+
+async def holds_real_data(session: AsyncSession) -> bool:
+    """Whether a reset would destroy something: the database is not a demo, yet
+    not empty either. An admin alone counts, or a fresh pilot could be given the
+    demo's public sign-ins and then be wiped twice a day."""
+    if await demo_loaded_at(session) is not None:
+        return False
+    for row in (AccountRow, TechnicianRow, CustomerRow, JobRow):
+        if await session.scalar(select(row.id).limit(1)) is not None:
+            return True
+    return False
 
 
 NEXT_DAY_FROM = time(13)  # operating time; also when the public demo is reloaded

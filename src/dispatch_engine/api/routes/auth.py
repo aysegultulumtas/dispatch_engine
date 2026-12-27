@@ -1,7 +1,9 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from dispatch_engine.demo.seed import demo_loaded_at
 from dispatch_engine.infra.accounts import (
     SESSION_TTL,
     AccountStore,
@@ -9,8 +11,9 @@ from dispatch_engine.infra.accounts import (
     is_shared_demo,
 )
 
+from ..deps import get_db_session
 from ..ratelimit import login_rate_limit, rate_limit
-from ..schemas import AccountRead, LoginRequest, PasswordChange
+from ..schemas import AccountRead, DemoStatus, LoginRequest, PasswordChange
 from ..security import SESSION_COOKIE, CurrentPrincipal, require_same_origin, session_cookie
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -19,6 +22,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def _store(request: Request) -> AccountStore:
     store: AccountStore = request.app.state.account_store
     return store
+
+
+@router.get("/demo")
+async def demo(session: Annotated[AsyncSession, Depends(get_db_session)]) -> DemoStatus:
+    """Whether this is a public demo. Open to all: the sign-in page asks before
+    anyone has signed in, to decide whether to list the shared accounts."""
+    return DemoStatus(demo=await demo_loaded_at(session) is not None)
 
 
 @router.post("/login", dependencies=[Depends(require_same_origin), Depends(login_rate_limit)])

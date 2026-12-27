@@ -1,9 +1,10 @@
 """`python -m dispatch_engine.demo reset [--date YYYY-MM-DD]`: wipe the database
-named by DATABASE_URL and load the demo day. Destructive by design; never point
-it at data you want to keep."""
+named by DATABASE_URL and load the demo day. Only for a demo or an empty
+database: anything else is refused."""
 
 import argparse
 import asyncio
+import sys
 from datetime import UTC, date, datetime
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -11,13 +12,18 @@ from sqlalchemy.pool import NullPool
 
 from dispatch_engine.infra.db import DATABASE_URL
 
-from .seed import default_day, reset_demo
+from .seed import default_day, holds_real_data, reset_demo
 
 
 async def _reset(day: date) -> None:
     engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            if await holds_real_data(session):
+                sys.exit(
+                    "refusing to wipe: this database has data and is not a demo one. "
+                    "To start over on purpose, drop the database itself."
+                )
             technicians, jobs = await reset_demo(session, day)
     finally:
         await engine.dispose()

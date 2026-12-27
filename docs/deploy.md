@@ -126,8 +126,7 @@ takes effect when the database volume is first created.
 
 ```sh
 deploy/deploy.sh                         # pulls the images tagged `main`
-docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod \
-  run --rm migrate python -m dispatch_engine.demo reset
+deploy/compose.sh run --rm migrate python -m dispatch_engine.demo reset
 ```
 
 The first pull takes a minute or two. The second command loads the demo day
@@ -177,23 +176,20 @@ the secrets exist the job only prints that there is nothing to deploy to.
 
 ## Operating it
 
-Run these on the server, in `~/dispatch_engine`, with the prefix
-`docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env.prod`:
+Run these on the server, in `~/dispatch_engine`. `deploy/compose.sh` is
+`docker compose` with both files, `.env.prod` and the pinned image tags.
 
-- **Logs:** `… logs -f api worker caddy`
+- **Logs:** `deploy/compose.sh logs -f api worker caddy`. Each service keeps at
+  most 50 MB, and a container recreated by a deploy starts with an empty log.
 - **A real account** (an admin, for instance):
-  `… run --rm migrate python -m dispatch_engine.admin create-account --email you@example.com --name "You" --role admin`
+  `deploy/compose.sh run --rm migrate python -m dispatch_engine.admin create-account --email you@example.com --name "You" --role admin`
   (asks for the password). Dispatchers create technicians' sign-ins in the UI.
 - **Backups:** the `backup` service dumps the database at start and daily into
-  its volume and keeps 14 days. `… exec backup ls /backups` lists them;
-  `… logs backup` shows the last one written. To restore one, load it into a
-  new database and swap the names, so the damaged one is still there to look at:
-  `… stop api worker`,
-  `… exec backup createdb restored`,
-  `… exec backup pg_restore --dbname=restored /backups/<file>.dump`,
-  `… exec backup psql -d postgres -c 'ALTER DATABASE dispatch RENAME TO dispatch_before_restore' -c 'ALTER DATABASE restored RENAME TO dispatch'`,
-  then `deploy/deploy.sh`. For a real customer, also copy the dumps off the
-  server.
+  its volume and keeps 14 days. `deploy/compose.sh exec backup ls /backups`
+  lists them and `deploy/compose.sh logs backup` shows the last one written.
+  To go back to one:
+  `deploy/compose.sh exec -T backup cat /backups/<file>.dump | deploy/restore.sh`.
+  The database it replaces is kept under another name.
 
 And from anywhere:
 
@@ -201,6 +197,81 @@ And from anywhere:
   `curl -X POST https://203-0-113-10.sslip.io/v1/admin/demo/reset -H "X-API-Key: <API_KEY>"`
 - **Redeploy:** re-run the CI workflow of the latest commit on `main`.
   After editing `.env.prod`, run `deploy/deploy.sh` on the server.
+
+## A pilot with real data
+
+A firm's data goes on a server of its own, never on the demo. Set it up with
+steps 1 to 3, then differ as follows.
+
+**Start it pinned, and empty.** Use the commit the demo already runs, and do not
+load the demo (the command refuses a database that has accounts or data):
+
+```sh
+git checkout --detach <backend commit sha>   # deploy.sh only ever moves forward
+deploy/deploy.sh backend <backend commit sha>
+deploy/deploy.sh ui <ui commit sha>
+deploy/compose.sh run --rm migrate python -m dispatch_engine.admin create-account \
+  --email you@your-domain --name "You" --role admin
+deploy/compose.sh run --rm migrate python -m dispatch_engine.admin create-account \
+  --email planner@their-domain --name "Planner" --role dispatcher
+```
+
+The sign-in page then lists no demo accounts, and the board opens on today.
+
+**Updates happen when you say so.** Leave the server out of the `DEPLOY_*`
+secrets; nothing reaches it on its own. Once a change has run on the demo:
+
+```sh
+deploy/compose.sh restart backup          # a dump from just before the update
+deploy/compose.sh logs --no-color > ~/logs-$(date +%F).txt
+deploy/deploy.sh backend <sha>
+deploy/deploy.sh ui <sha>
+```
+
+`deploy.sh` never moves the backend back. To undo an update, check out the old
+commit (`git checkout --detach <sha>`), set the two old tags in `.deploy.env`
+and restore the dump taken before the update (*Backups* above).
+
+**Copies off the server.** The copy is encrypted to a key pair that only you
+hold. Make it once, on your own computer (Git Bash on Windows):
+
+```sh
+mkdir -p ~/dispatch-backups && cd ~/dispatch-backups
+MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 \
+  -subj /CN=dispatch-backup -keyout backup-key.pem -out backup-cert.pem
+```
+
+It asks for a passphrase. Keep `backup-key.pem` and the passphrase somewhere
+else too: without them the copies cannot be read. Then, daily, from a checkout
+of this repository:
+
+```sh
+deploy/pull-backup.sh ubuntu@203.0.113.20
+```
+
+It saves the newest dump, keeps 30 days and fails if the server has written no
+dump for 26 hours. The copies hold personal data: keep the directory out of
+cloud-synced folders.
+
+**Losing the server.** Set up a new one (steps 1 to 3, the checkout and the two
+`deploy.sh` lines), then from your computer:
+
+```sh
+cd ~/dispatch-backups
+openssl cms -decrypt -binary -inform DER -in dispatch-<date>.dump.cms \
+  -inkey backup-key.pem | ssh ubuntu@203.0.113.20 sh dispatch_engine/deploy/restore.sh
+```
+
+Accounts come back with the data. Everyone should reload the page afterwards.
+
+**Watching it.** Point an uptime check at `https://<site>/ready` (it fails when
+the database or Redis is down). To look for trouble:
+
+```sh
+deploy/compose.sh ps
+deploy/compose.sh logs --since 24h api worker | grep -E '"level": "(warning|error|critical)"|"status": 5'
+deploy/compose.sh logs --tail 3 backup
+```
 
 ## Tearing it down
 
@@ -213,7 +284,8 @@ The data goes with the server.
 - One server and one Redis: no failover. Postgres is the source of truth, so a
   Redis restart loses no runs; batch dispatch pauses until it is back, and rate
   limits are counted per API process meanwhile.
-- Backups stay on the server's own disk; losing the server loses them too.
+- Backups stay on the server's own disk unless you copy them off
+  (`deploy/pull-backup.sh`).
 - The server pulls images from `ghcr.io`, so a deploy needs the registry to be
   up and the UI package's read token not to expire.
 - On Oracle's Always Free tier, Arm capacity is not guaranteed and an Arm

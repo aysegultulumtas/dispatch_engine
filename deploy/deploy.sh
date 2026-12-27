@@ -31,11 +31,7 @@ main() {
     exit 2
   fi
 
-  touch .deploy.env
-  compose() {
-    docker compose -f docker-compose.yml -f docker-compose.prod.yml \
-      --env-file .env.prod --env-file .deploy.env "$@"
-  }
+  compose() { sh deploy/compose.sh "$@"; }
   compose pull --quiet --ignore-buildable
   compose up --detach --build --wait --wait-timeout 300 --remove-orphans
   docker image prune --all --force >/dev/null

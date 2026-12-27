@@ -10,15 +10,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from dispatch_engine.api.app import create_app
 from dispatch_engine.api.deps import get_db_session
 from dispatch_engine.api.ratelimit import rate_limit
+from dispatch_engine.demo import __main__ as demo_cli
 from dispatch_engine.demo.seed import demo_loaded_at, reset_demo
 from dispatch_engine.domain import OPERATING_TZ
 from dispatch_engine.infra.db import Base
+from dispatch_engine.infra.orm import AccountRow
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.worker.demo_reset import reset_due, reset_if_due
 
@@ -97,6 +100,44 @@ async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: Asy
     reloaded = await demo_loaded_at(session)
     assert first is not None and reloaded is not None and reloaded > first
     assert len(await PostgresRepository(session, actor="test").list_technicians()) == 8
+
+
+async def test_command_line_reset_refuses_real_data(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("dispatch_engine.demo.__main__.DATABASE_URL", TEST_DATABASE_URL)
+    day = datetime.now(OPERATING_TZ).date()
+    # A fresh pilot: nothing but the operator's own account.
+    admin = AccountRow(email="op@firm.test", name="Op", password_hash="x", role="admin")
+    session.add(admin)
+    await session.commit()
+
+    with pytest.raises(SystemExit, match="refusing to wipe"):
+        await demo_cli._reset(day)
+    assert await demo_loaded_at(session) is None
+    assert await session.scalar(select(AccountRow.email)) == "op@firm.test"
+
+    await session.delete(admin)
+    await session.commit()
+    await demo_cli._reset(day)  # an empty database is fair game
+    await session.commit()
+    await demo_cli._reset(day)  # and so is one that already is the demo
+
+
+async def test_anyone_may_ask_whether_this_is_the_demo(session: AsyncSession) -> None:
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anonymous:
+        assert (await anonymous.get("/v1/auth/demo")).json() == {"demo": False}
+        await reset_demo(session, datetime.now(OPERATING_TZ).date())
+        await session.commit()
+        assert (await anonymous.get("/v1/auth/demo")).json() == {"demo": True}
 
 
 async def test_daily_reset_leaves_other_databases_alone(
