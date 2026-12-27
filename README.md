@@ -329,6 +329,12 @@ types the password in the terminal:
 docker compose run --rm migrate python -m dispatch_engine.admin create-account   --email ops@example.com --name "Ops" --role admin
 ```
 
+The same operator command line resets a dispatcher's or admin's password
+(`reset-password --email`), closes an account (`disable-account --email`),
+writes everything stored as CSV files in a zip (`export > export.zip`, or one
+person's records with `--phone`/`--name`) and anonymizes a customer's records
+on request (`erase-person`, which only lists them until `--yes`).
+
 ### Idempotency
 
 Every `POST` under `/v1` (creates, field steps, notes; not sign-in/out) accepts

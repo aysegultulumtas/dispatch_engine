@@ -112,6 +112,7 @@ cd ~/dispatch_engine
 cp .env.prod.example .env.prod
 openssl rand -hex 32                     # run twice: API_KEY, POSTGRES_PASSWORD
 nano .env.prod
+chmod 600 .env.prod                      # the secrets are for you alone
 ```
 
 - `SITE_ADDRESS`: the server's IPv4 with dashes under sslip.io, e.g.
@@ -184,6 +185,8 @@ Run these on the server, in `~/dispatch_engine`. `deploy/compose.sh` is
 - **A real account** (an admin, for instance):
   `deploy/compose.sh run --rm migrate python -m dispatch_engine.admin create-account --email you@example.com --name "You" --role admin`
   (asks for the password). Dispatchers create technicians' sign-ins in the UI.
+  `reset-password --email` and `disable-account --email` (same command line)
+  handle a forgotten password or someone who left; both end their sessions.
 - **Backups:** the `backup` service dumps the database at start and daily into
   its volume and keeps 14 days. `deploy/compose.sh exec backup ls /backups`
   lists them and `deploy/compose.sh logs backup` shows the last one written.
@@ -263,6 +266,25 @@ openssl cms -decrypt -binary -inform DER -in dispatch-<date>.dump.cms \
 ```
 
 Accounts come back with the data. Everyone should reload the page afterwards.
+A dump from before a customer's erasure brings their records back: erase them
+again (below). Drop the `dispatch_before_*` database a restore keeps once you
+are sure of the restore.
+
+**A customer asks, or the firm leaves.** `export` writes CSV files in a zip to
+its output: everything, or with `--phone`/`--name` one person's records.
+`erase-person` lists a person's records and, with `--yes`, anonymizes them
+(it refuses while they have unfinished jobs, and warns when completed visits
+are less than three years old, which the service regulation may require
+keeping). Write the zip on the server and copy it from there; redirecting
+`ssh` output in Windows PowerShell 5.1 corrupts binary files.
+
+```sh
+(umask 077; deploy/compose.sh run --rm -T migrate python -m dispatch_engine.admin export > ~/export.zip)
+deploy/compose.sh run --rm -T migrate python -m dispatch_engine.admin erase-person --phone "0532 111 22 33"
+```
+
+When a firm leaves, hand over the export, then `deploy/compose.sh down -v`
+(database and the server's dumps), delete the server and your own copies.
 
 **Watching it.** Point an uptime check at `https://<site>/ready` (it fails when
 the database or Redis is down). To look for trouble:

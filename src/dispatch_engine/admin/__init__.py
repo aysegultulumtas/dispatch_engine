@@ -1,1 +1,1 @@
-"""Operator commands (accounts) run inside the deployed image."""
+"""Operator commands (accounts, personal data) run inside the deployed image."""

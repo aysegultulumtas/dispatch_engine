@@ -259,7 +259,7 @@ def _row_errors(
     ]
 
 
-def _phone_key(phone: str) -> str:
+def phone_key(phone: str) -> str:
     # The last ten digits: 0532..., +90 532... and 532... are one number.
     return "".join(c for c in phone if c.isdigit())[-10:]
 
@@ -269,7 +269,7 @@ def _identities(name: str, phone: str | None, address: str | None) -> set[tuple[
     phone number or the address, or the name alone when there is neither."""
     who = match_key(name)
     found = set()
-    if phone and (digits := _phone_key(phone)):
+    if phone and (digits := phone_key(phone)):
         found.add((who, "phone", digits))
     if address and (place := match_key(address)):
         found.add((who, "address", place))

@@ -245,6 +245,39 @@ class PostgresAccountStore:
             )
             await session.commit()
 
+    async def reset_password(self, email: str, password_hash: str) -> Account | None:
+        """The operator's new password for a dispatcher or admin: the account can
+        sign in again and every session ends. None: no such account (technicians'
+        sign-ins are managed in the app)."""
+        async with self._session_maker() as session:
+            row = (
+                await session.execute(
+                    select(AccountRow).where(
+                        AccountRow.email == email.lower(),
+                        AccountRow.role != Role.TECHNICIAN.value,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            row.password_hash, row.active = password_hash, True
+            await session.execute(delete(SessionRow).where(SessionRow.account_id == row.id))
+            await session.commit()
+        return _account(row)
+
+    async def disable(self, email: str) -> bool:
+        """The operator closes an account: it cannot sign in, its sessions end."""
+        async with self._session_maker() as session:
+            row = (
+                await session.execute(select(AccountRow).where(AccountRow.email == email.lower()))
+            ).scalar_one_or_none()
+            if row is None:
+                return False
+            row.active = False
+            await session.execute(delete(SessionRow).where(SessionRow.account_id == row.id))
+            await session.commit()
+        return True
+
     async def deactivate_technician(self, technician_id: UUID) -> None:
         async with self._session_maker() as session:
             await session.execute(
