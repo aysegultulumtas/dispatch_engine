@@ -24,6 +24,7 @@ from dispatch_engine.api.ratelimit import rate_limit
 from dispatch_engine.domain import (
     OPERATING_TZ,
     Assignment,
+    Company,
     Customer,
     DispatchRun,
     GeoPoint,
@@ -32,6 +33,7 @@ from dispatch_engine.domain import (
     JobStatus,
     Priority,
     RunReport,
+    ServiceReport,
     Technician,
     TimeWindow,
     Unplaced,
@@ -602,3 +604,30 @@ async def test_account_store_gives_and_resets_a_technicians_sign_in(
     assert await store.login_email(ada.id) is None
     await store.set_technician_login(bob.id, "ada@pilot.test", "bob", hash_password(second))
     assert await store.login_email(bob.id) == "ada@pilot.test"
+
+
+async def test_service_reports_and_company_details_are_stored(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    tech = await repo.add_technician(Technician("Selin", 3, frozenset({"hvac"})))
+    job = await repo.add_job(Job(title="No heat", skill="hvac"))
+    tech.take(job, at(9), [])
+    await repo.update_job(job)
+    job.transition_to(JobStatus.EN_ROUTE)
+    job.transition_to(JobStatus.ON_SITE)
+    await repo.update_job(job)
+
+    job.file_report(ServiceReport("Cleaned the burner", "Baymak", fee_kurus=125_000))
+    await repo.update_job(job)
+    job.transition_to(JobStatus.COMPLETED)
+    await repo.update_job(job)
+    assert await repo.get_company() is None
+    await repo.save_company(Company(name="Ada Klima", phone="0312 000 00 00"))
+    await repo.save_company(Company(name="Ada Klima Ltd"))
+    await repo.commit()
+
+    stored = await repo.get_job(job.id)
+    assert stored is not None
+    assert (stored.report, stored.completed_at) == (job.report, job.completed_at)
+    assert await repo.get_company() == Company(name="Ada Klima Ltd")
+    kinds = [e.kind for e in await repo.list_job_events(job.id)]
+    assert kinds.count(JobEventKind.REPORTED) == 1

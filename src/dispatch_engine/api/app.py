@@ -24,7 +24,17 @@ from dispatch_engine.observability import RequestIdMiddleware, configure_logging
 from .csv_import import ImportRejected
 from .idempotency import IdempotencyMiddleware
 from .ratelimit import rate_limit
-from .routes import admin, auth, customers, dispatch_runs, events, jobs, me, technicians
+from .routes import (
+    admin,
+    auth,
+    company,
+    customers,
+    dispatch_runs,
+    events,
+    jobs,
+    me,
+    technicians,
+)
 from .security import TRUSTED_ORIGINS, expected_api_key
 
 log = structlog.get_logger(__name__)
@@ -82,6 +92,7 @@ def create_app() -> FastAPI:
     data = APIRouter(dependencies=[Depends(rate_limit)])
     data.include_router(technicians.router)
     data.include_router(customers.router)
+    data.include_router(company.router)
     data.include_router(jobs.router)
     data.include_router(dispatch_runs.router)
     data.include_router(me.router)

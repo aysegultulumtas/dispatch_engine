@@ -20,6 +20,7 @@ from dispatch_engine.api.csv_import import match_key, phone_key
 from dispatch_engine.domain import OPERATING_TZ, UNFINISHED_STATUSES, JobStatus
 from dispatch_engine.infra.orm import (
     AccountRow,
+    CompanyRow,
     CustomerRow,
     JobEventRow,
     JobRow,
@@ -30,6 +31,7 @@ from dispatch_engine.infra.postgres import PostgresRepository
 # Satış Sonrası Hizmetler Yönetmeliği art. 16: service records are kept three years.
 SERVICE_RECORD_RETENTION = timedelta(days=3 * 365)
 ERASED_NAME = "Silinen müşteri"
+ERASED_TEXT = "Silindi"
 
 _STATUS = {
     "pending": "Bekliyor",
@@ -47,6 +49,7 @@ _EVENT = {
     "note_added": "Not",
     "edited": "Bilgiler düzenlendi",
     "deleted": "Kaldırıldı",
+    "reported": "Servis kaydı",
 }
 _ROLE = {"admin": "Yönetici", "dispatcher": "Planlamacı", "technician": "Teknisyen"}
 
@@ -71,7 +74,8 @@ class PersonRecords:
             j
             for j in self.jobs
             if j.status == JobStatus.COMPLETED
-            and (j.scheduled_start or j.created_at) > now - SERVICE_RECORD_RETENTION
+            and (j.completed_at or j.scheduled_start or j.created_at)
+            > now - SERVICE_RECORD_RETENTION
         ]
 
 
@@ -106,6 +110,10 @@ def _place(lat: float | None, lng: float | None) -> str:
 
 def _yes(value: object) -> str:
     return "evet" if value else ""
+
+
+def _lira(kurus: int | None) -> str:
+    return "" if kurus is None else f"{kurus // 100},{kurus % 100:02d}"
 
 
 async def person_records(
@@ -155,6 +163,9 @@ async def erase_person(session: AsyncSession, records: PersonRecords) -> None:
         job.title = job.skill  # free text, often with a name in it
         job.customer_name = job.customer_phone = job.address = job.notes = None
         job.lat = job.lng = None  # a home's coordinates identify it
+        job.device = None  # a serial number points to one household
+        if job.work_done is not None:
+            job.work_done = ERASED_TEXT  # keeps the report's fee and warranty
     for event in records.events:
         event.note = None
     await session.flush()
@@ -217,6 +228,11 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 "Not",
                 "Silindi",
                 "Kayıt tarihi",
+                "Yapılan işlem",
+                "Cihaz",
+                "Garanti",
+                "Ücret (TL)",
+                "Tamamlanma",
             ],
             (
                 [
@@ -237,6 +253,11 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     j.notes,
                     _yes(j.deleted_at),
                     _moment(j.created_at),
+                    j.work_done,
+                    j.device,
+                    _yes(j.under_warranty),
+                    _lira(j.fee_kurus),
+                    _moment(j.completed_at),
                 ]
                 for j in jobs
             ),
@@ -294,6 +315,11 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 ]
                 for t in technicians
             ),
+        )
+        companies = (await session.execute(select(CompanyRow))).scalars()
+        files["firma.csv"] = _csv(
+            ["Unvan", "Adres", "Telefon", "E-posta", "Fiş altı metni"],
+            ([c.name, c.address, c.phone, c.email, c.slip_note] for c in companies),
         )
         accounts = (await session.execute(select(AccountRow).order_by(AccountRow.email))).scalars()
         files["hesaplar.csv"] = _csv(  # never the password hashes

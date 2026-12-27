@@ -1,6 +1,7 @@
 from .engine import Booked, DispatchEngine, Plan
 from .exceptions import (
     CapacityExceeded,
+    ChargedUnderWarranty,
     CustomerHasOpenJobs,
     DomainError,
     HasBookedWork,
@@ -16,6 +17,7 @@ from .models import (
     OPEN_STATUSES,
     UNFINISHED_STATUSES,
     Assignment,
+    Company,
     Customer,
     DispatchRun,
     DispatchRunStatus,
@@ -24,6 +26,7 @@ from .models import (
     JobEventKind,
     JobStatus,
     Priority,
+    ServiceReport,
     Technician,
     TimeWindow,
 )
@@ -44,6 +47,8 @@ __all__ = [
     "Assignment",
     "Booked",
     "CapacityExceeded",
+    "ChargedUnderWarranty",
+    "Company",
     "Customer",
     "CustomerHasOpenJobs",
     "DispatchEngine",
@@ -63,6 +68,7 @@ __all__ = [
     "Priority",
     "RunReport",
     "ScheduleConflict",
+    "ServiceReport",
     "SkillMismatch",
     "Technician",
     "TechnicianUnavailable",

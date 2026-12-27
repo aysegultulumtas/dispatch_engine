@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch_engine.domain import (
     OPERATING_TZ,
+    Company,
     Customer,
     DispatchEngine,
     GeoPoint,
@@ -30,7 +31,7 @@ from dispatch_engine.domain import (
     TimeWindow,
 )
 from dispatch_engine.infra.accounts import Role, hash_password
-from dispatch_engine.infra.orm import AccountRow, CustomerRow, JobRow, TechnicianRow
+from dispatch_engine.infra.orm import AccountRow, CompanyRow, CustomerRow, JobRow, TechnicianRow
 from dispatch_engine.infra.postgres import PostgresRepository
 
 SEED = 2026
@@ -210,6 +211,15 @@ _WIPE = (
     "DELETE FROM technicians",
     "DELETE FROM dispatch_runs",
     "DELETE FROM idempotency_keys",
+    "DELETE FROM company",
+)
+
+# Fictional: whatever a visitor typed over it is gone at the next reset.
+DEMO_COMPANY = Company(
+    name="Demo Klima & Kombi Servisi",
+    address="Kadıköy, İstanbul",
+    phone="0216 000 00 00",
+    slip_note="Demo fişidir; gerçek bir servis belgesi değildir.",
 )
 
 
@@ -221,6 +231,7 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
     for statement in _WIPE:
         await session.execute(text(statement))
     technicians, jobs = build_demo(day)
+    await repo.save_company(DEMO_COMPANY)
     for technician in technicians:
         await repo.add_technician(technician)
     for customer in demo_customers(jobs):
@@ -282,7 +293,7 @@ async def holds_real_data(session: AsyncSession) -> bool:
     demo's public sign-ins and then be wiped twice a day."""
     if await demo_loaded_at(session) is not None:
         return False
-    for row in (AccountRow, TechnicianRow, CustomerRow, JobRow):
+    for row in (AccountRow, TechnicianRow, CustomerRow, JobRow, CompanyRow):
         if await session.scalar(select(row.id).limit(1)) is not None:
             return True
     return False

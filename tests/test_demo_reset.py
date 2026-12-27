@@ -21,7 +21,7 @@ from dispatch_engine.demo import __main__ as demo_cli
 from dispatch_engine.demo.seed import demo_loaded_at, reset_demo
 from dispatch_engine.domain import OPERATING_TZ
 from dispatch_engine.infra.db import Base
-from dispatch_engine.infra.orm import AccountRow
+from dispatch_engine.infra.orm import AccountRow, CompanyRow
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.worker.demo_reset import reset_due, reset_if_due
 
@@ -118,6 +118,13 @@ async def test_command_line_reset_refuses_real_data(
     assert await session.scalar(select(AccountRow.email)) == "op@firm.test"
 
     await session.delete(admin)
+    company = CompanyRow(id=1, name="Firma Isı")  # typed in before anything else
+    session.add(company)
+    await session.commit()
+    with pytest.raises(SystemExit, match="refusing to wipe"):
+        await demo_cli._reset(day)
+
+    await session.delete(company)
     await session.commit()
     await demo_cli._reset(day)  # an empty database is fair game
     await session.commit()

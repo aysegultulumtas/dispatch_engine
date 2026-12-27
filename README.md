@@ -37,6 +37,8 @@ available on request).
   technician, skill and customer with a CSV export.
 - The team and the customer list can be loaded from a spreadsheet (CSV), with a
   preview that says which rows are left out and why.
+- A printable service slip per visit: the firm's details, the customer, what
+  was done, the fee or "under warranty", and places to sign.
 
 ![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
 
@@ -46,6 +48,8 @@ available on request).
   the next step: *Start driving → I've arrived → Complete job*.
 - Navigation to the address, a call button and notes. The page can be added to
   the phone's home screen.
+- On site, the service report (work done, device, fee or warranty) is filled in
+  on the phone and ends up on the slip.
 
 <p>
   <img src="docs/images/run.png" alt="Optimizer run: booked jobs with the drive to each, compared with one-at-a-time dispatch" width="66%">
@@ -271,6 +275,9 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/transition`      | `{to: en_route\|on_site\|completed\|cancelled}` |
 | POST   | `/v1/jobs/{id}/complete`        | same as transition to `completed`               |
 | POST   | `/v1/jobs/{id}/notes`           | `{text}`; a note on the job's record, by its technician or a dispatcher |
+| PUT    | `/v1/jobs/{id}/report`          | `{work_done, device?, under_warranty?, fee_kurus?}`; once the technician is on site, by them or a dispatcher; no fee under warranty |
+| GET    | `/v1/jobs/{id}/slip`            | the job with the firm's details and the technician's name, to print |
+| GET, PUT | `/v1/company`                 | `{name, address?, phone?, email?, slip_note?}`; who the slips are issued by, and the terms printed under them (dispatchers) |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs`             | recent runs, newest first                       |
 | GET    | `/v1/dispatch-runs/{id}`        | status, bookings with their drive, and the run's explanation |

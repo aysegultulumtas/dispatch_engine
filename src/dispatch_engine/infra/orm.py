@@ -79,6 +79,7 @@ class JobRow(TimestampedRow, Base):
             name="window_is_valid",
         ),
         CheckConstraint("duration_min > 0", name="duration_positive"),
+        CheckConstraint("fee_kurus IS NULL OR fee_kurus >= 0", name="fee_not_negative"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -98,9 +99,29 @@ class JobRow(TimestampedRow, Base):
     notes: Mapped[str | None] = mapped_column(String(1000))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The service slip (domain ServiceReport); work_done NULL means none was filed.
+    work_done: Mapped[str | None] = mapped_column(String(2000))
+    device: Mapped[str | None] = mapped_column(String(200))
+    under_warranty: Mapped[bool] = mapped_column(server_default=text("false"))
+    fee_kurus: Mapped[int | None]
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     technician: Mapped[TechnicianRow | None] = relationship(back_populates="jobs")
+
+
+class CompanyRow(Base):
+    """The installation's own details, printed on service slips: a single row."""
+
+    __tablename__ = "company"
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    name: Mapped[str] = mapped_column(String(100))
+    address: Mapped[str | None] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(30))
+    email: Mapped[str | None] = mapped_column(String(254))
+    slip_note: Mapped[str | None] = mapped_column(String(1500))
 
 
 class JobEventRow(Base):

@@ -8,6 +8,7 @@ from typing import Protocol
 from uuid import UUID
 
 from dispatch_engine.domain import (
+    Company,
     Customer,
     DispatchRun,
     DispatchRunStatus,
@@ -15,6 +16,7 @@ from dispatch_engine.domain import (
     JobEvent,
     JobEventKind,
     JobStatus,
+    ServiceReport,
     Technician,
 )
 
@@ -44,6 +46,8 @@ class InMemoryRepository:
         # last persisted (status, technician, start) per job, to spot a change
         self._job_state: dict[UUID, tuple[JobStatus, UUID | None, datetime | None]] = {}
         self._job_details: dict[UUID, tuple[object, ...]] = {}  # to spot an edit
+        self._job_reports: dict[UUID, ServiceReport | None] = {}  # to spot a new slip
+        self._company: Company | None = None
         self._job_events: list[JobEvent] = []
         self._dispatch_runs: dict[UUID, DispatchRun] = {}
         self._run_updated_at: dict[UUID, datetime] = {}  # mirrors the updated_at column
@@ -107,6 +111,7 @@ class InMemoryRepository:
         self._jobs[job.id] = job
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
         self._job_details[job.id] = job.details()
+        self._job_reports[job.id] = job.report
         self._job_events.append(
             JobEvent(
                 job_id=job.id,
@@ -154,9 +159,12 @@ class InMemoryRepository:
             kind = JobEventKind.STATUS_CHANGED
         elif (previous_tech, previous_start) != (job.technician_id, job.scheduled_start):
             kind = JobEventKind.RESCHEDULED
+        elif self._job_reports[job.id] != job.report:
+            kind = JobEventKind.REPORTED
         elif self._job_details[job.id] != job.details():
             kind = JobEventKind.EDITED
         self._job_details[job.id] = job.details()
+        self._job_reports[job.id] = job.report
         if kind is not None:
             self._job_events.append(
                 JobEvent(
@@ -219,6 +227,12 @@ class InMemoryRepository:
 
     async def latest_job_event_seq(self) -> int:
         return len(self._job_events)
+
+    async def get_company(self) -> Company | None:
+        return self._company
+
+    async def save_company(self, company: Company) -> None:
+        self._company = company
 
     async def add_dispatch_run(self, run: DispatchRun) -> DispatchRun:
         self._dispatch_runs[run.id] = run

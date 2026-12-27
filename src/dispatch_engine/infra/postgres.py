@@ -11,12 +11,14 @@ from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import CursorResult, Select, and_, delete, func, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import SessionTransaction, selectinload
 
 from dispatch_engine.domain import (
     OPEN_STATUSES,
     Assignment,
+    Company,
     Customer,
     DispatchRun,
     DispatchRunStatus,
@@ -27,13 +29,14 @@ from dispatch_engine.domain import (
     JobStatus,
     Priority,
     RunReport,
+    ServiceReport,
     Technician,
     TimeWindow,
     Unplaced,
     UnplacedReason,
 )
 
-from .orm import CustomerRow, DispatchRunRow, JobEventRow, JobRow, TechnicianRow
+from .orm import CompanyRow, CustomerRow, DispatchRunRow, JobEventRow, JobRow, TechnicianRow
 from .repository import Keyset
 
 _FINISHED = (DispatchRunStatus.SUCCEEDED.value, DispatchRunStatus.FAILED.value)
@@ -104,6 +107,15 @@ def _job_to_domain(row: JobRow) -> Job:
         status=JobStatus(row.status),
         technician_id=row.technician_id,
         scheduled_start=row.scheduled_start,
+        report=ServiceReport(
+            work_done=row.work_done,
+            device=row.device,
+            under_warranty=row.under_warranty,
+            fee_kurus=row.fee_kurus,
+        )
+        if row.work_done is not None
+        else None,
+        completed_at=row.completed_at,
         created_at=row.created_at,
     )
 
@@ -125,6 +137,11 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.notes = job.notes
     row.technician_id = job.technician_id
     row.scheduled_start = job.scheduled_start
+    row.work_done = job.report.work_done if job.report else None
+    row.device = job.report.device if job.report else None
+    row.under_warranty = job.report.under_warranty if job.report else False
+    row.fee_kurus = job.report.fee_kurus if job.report else None
+    row.completed_at = job.completed_at
 
 
 def _write_technician(row: TechnicianRow, technician: Technician) -> None:
@@ -436,12 +453,14 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"job {job.id} not found")
         kind: JobEventKind | None = None
-        edited = _job_to_domain(row).details() != job.details()
+        stored = _job_to_domain(row)
         if row.status != job.status.value:
             kind = JobEventKind.STATUS_CHANGED
         elif (row.technician_id, row.scheduled_start) != (job.technician_id, job.scheduled_start):
             kind = JobEventKind.RESCHEDULED
-        elif edited:
+        elif stored.report != job.report:
+            kind = JobEventKind.REPORTED
+        elif stored.details() != job.details():
             kind = JobEventKind.EDITED
         if kind is not None:
             # Same transaction as the update: the audit row and the change land together.
@@ -521,6 +540,32 @@ class PostgresRepository:
     async def latest_job_event_seq(self) -> int:
         latest = (await self._session.execute(select(func.max(JobEventRow.seq)))).scalar()
         return int(latest or 0)
+
+    async def get_company(self) -> Company | None:
+        row = await self._session.get(CompanyRow, 1, populate_existing=True)
+        if row is None:
+            return None
+        return Company(
+            name=row.name,
+            address=row.address,
+            phone=row.phone,
+            email=row.email,
+            slip_note=row.slip_note,
+        )
+
+    async def save_company(self, company: Company) -> None:
+        values = {
+            "name": company.name,
+            "address": company.address,
+            "phone": company.phone,
+            "email": company.email,
+            "slip_note": company.slip_note,
+        }
+        # One statement: two people saving for the first time cannot collide.
+        statement = insert(CompanyRow).values(id=1, **values)
+        await self._session.execute(
+            statement.on_conflict_do_update(index_elements=[CompanyRow.id], set_=values)
+        )
 
     async def add_dispatch_run(self, run: DispatchRun) -> DispatchRun:
         row = DispatchRunRow(

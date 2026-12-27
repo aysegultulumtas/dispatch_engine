@@ -15,6 +15,7 @@ from typing import Protocol
 from uuid import UUID
 
 from dispatch_engine.domain import (
+    Company,
     Customer,
     DispatchRun,
     DispatchRunStatus,
@@ -86,6 +87,10 @@ class Repository(Protocol):
     async def list_dispatch_runs(self, limit: int) -> list[DispatchRun]: ...  # newest first
     async def get_dispatch_run(self, run_id: UUID) -> DispatchRun | None: ...
     async def update_dispatch_run(self, run: DispatchRun) -> None: ...
+
+    # The installation's own details, one record; None until someone fills it in.
+    async def get_company(self) -> Company | None: ...
+    async def save_company(self, company: Company) -> None: ...
 
     # Maintenance (see worker/maintenance.py): runs unchanged since a cutoff, and
     # bulk removal of finished runs older than a cutoff.

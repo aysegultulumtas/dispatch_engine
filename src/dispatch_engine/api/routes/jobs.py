@@ -19,11 +19,14 @@ from ..deps import Engine, Repository
 from ..pagination import PageParams
 from ..schemas import (
     AssignRequest,
+    CompanyRead,
     Day,
     JobCreate,
     JobEventRead,
     JobRead,
     NoteCreate,
+    ServiceReportWrite,
+    ServiceSlipRead,
     TransitionRequest,
 )
 from ..security import CurrentPrincipal, Principal, require_staff
@@ -93,6 +96,34 @@ async def list_job_events(
     """Audit trail: every status or schedule change of this job, oldest first, with its actor."""
     await _job_or_404(repo, job_id, principal)
     return [JobEventRead.from_domain(e) for e in await repo.list_job_events(job_id)]
+
+
+@router.put("/{job_id}/report")
+async def file_report(
+    job_id: UUID, payload: ServiceReportWrite, repo: Repository, principal: CurrentPrincipal
+) -> JobRead:
+    """Fill in (or correct) the service slip, on site or after: by the job's own
+    technician or a dispatcher."""
+    job = await _job_or_404(repo, job_id, principal, for_update=True)
+    job.file_report(payload.to_domain())
+    await repo.update_job(job)
+    await repo.commit()
+    return JobRead.from_domain(job)
+
+
+@router.get("/{job_id}/slip")
+async def service_slip(
+    job_id: UUID, repo: Repository, principal: CurrentPrincipal
+) -> ServiceSlipRead:
+    """The job with the firm's details and the technician's name, ready to print."""
+    job = await _job_or_404(repo, job_id, principal)
+    company = await repo.get_company()
+    technician = await repo.get_technician(job.technician_id) if job.technician_id else None
+    return ServiceSlipRead(
+        company=CompanyRead.from_domain(company) if company else None,
+        job=JobRead.from_domain(job),
+        technician_name=technician.name if technician else None,
+    )
 
 
 @router.post("/{job_id}/notes", status_code=status.HTTP_201_CREATED)

@@ -43,6 +43,12 @@ class CustomerHasOpenJobs(DomainError):
     code = "customer_has_open_jobs"
 
 
+class ChargedUnderWarranty(DomainError):
+    """A repair under warranty cannot carry a fee."""
+
+    code = "charged_under_warranty"
+
+
 class InvalidTransition(DomainError):
     """Job status change is not allowed from the current state."""
 

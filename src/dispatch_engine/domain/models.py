@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from .exceptions import (
     CapacityExceeded,
+    ChargedUnderWarranty,
     CustomerHasOpenJobs,
     HasBookedWork,
     InvalidTransition,
@@ -81,6 +82,33 @@ class TimeWindow:
         return self.start <= moment <= self.end
 
 
+@dataclass(frozen=True)
+class ServiceReport:
+    """What was done on a visit: the body of the service slip handed to the customer."""
+
+    work_done: str
+    device: str | None = None  # make, model, serial: whatever identifies it
+    under_warranty: bool = False
+    fee_kurus: int | None = None  # what the customer pays, in kuruş
+
+    def __post_init__(self) -> None:
+        if self.fee_kurus is not None and self.fee_kurus < 0:
+            raise ValueError("fee cannot be negative")
+        if self.under_warranty and self.fee_kurus:
+            raise ChargedUnderWarranty("a repair under warranty is free of charge")
+
+
+@dataclass
+class Company:
+    """The firm this installation belongs to, as it signs its service slips."""
+
+    name: str
+    address: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    slip_note: str | None = None  # printed under every slip: warranty and liability terms
+
+
 @dataclass
 class Job:
     """A unit of field work.
@@ -106,6 +134,8 @@ class Job:
     status: JobStatus = JobStatus.PENDING
     technician_id: UUID | None = None
     scheduled_start: datetime | None = None
+    report: ServiceReport | None = None  # filed on site or after (see file_report)
+    completed_at: datetime | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:
@@ -198,6 +228,14 @@ class Job:
         if target not in _TRANSITIONS.get(self.status, frozenset()):
             raise InvalidTransition(f"job {self.id} is {self.status}, cannot move to {target}")
         self.status = target
+        if target is JobStatus.COMPLETED:
+            self.completed_at = datetime.now(UTC)
+
+    def file_report(self, report: ServiceReport) -> None:
+        """Record or correct what the visit did; there has to have been a visit."""
+        if self.status not in (JobStatus.ON_SITE, JobStatus.COMPLETED):
+            raise InvalidTransition(f"job {self.id} is {self.status}, there is no visit to report")
+        self.report = report
 
     def complete(self) -> None:
         self.transition_to(JobStatus.COMPLETED)
@@ -237,6 +275,7 @@ class JobEventKind(StrEnum):
     RESCHEDULED = "rescheduled"  # same status, new technician and/or start time
     NOTE_ADDED = "note_added"  # a remark from the field or the office; status unchanged
     EDITED = "edited"  # details changed; status and booking unchanged
+    REPORTED = "reported"  # the service slip was filled in or corrected
     DELETED = "deleted"  # removed from the board; the row and its history stay
 
 

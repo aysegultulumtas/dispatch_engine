@@ -15,6 +15,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from dispatch_engine.domain import (
+    Company,
     Customer,
     DispatchRun,
     DispatchRunStatus,
@@ -25,6 +26,7 @@ from dispatch_engine.domain import (
     JobStatus,
     Priority,
     RunReport,
+    ServiceReport,
     Technician,
     TimeWindow,
     UnplacedReason,
@@ -245,6 +247,81 @@ class JobCreate(RequestModel):
         )
 
 
+class ServiceReportWrite(RequestModel):
+    """What the visit did, as it will appear on the service slip."""
+
+    work_done: Annotated[str, Field(min_length=1, max_length=2000)]
+    device: Annotated[str, Field(max_length=200)] | None = None
+    under_warranty: bool = False
+    fee_kurus: Annotated[int, Field(ge=0, le=100_000_000)] | None = None  # up to 1 000 000 TL
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> Self:
+        self.work_done = self.work_done.strip()
+        if not self.work_done:
+            raise ValueError("say what was done")
+        return self
+
+    def to_domain(self) -> ServiceReport:
+        return ServiceReport(
+            work_done=self.work_done,
+            device=(self.device or "").strip() or None,
+            under_warranty=self.under_warranty,
+            fee_kurus=self.fee_kurus,
+        )
+
+
+class ServiceReportRead(BaseModel):
+    work_done: str
+    device: str | None
+    under_warranty: bool
+    fee_kurus: int | None
+
+    @classmethod
+    def from_domain(cls, r: ServiceReport) -> "ServiceReportRead":
+        return cls(
+            work_done=r.work_done,
+            device=r.device,
+            under_warranty=r.under_warranty,
+            fee_kurus=r.fee_kurus,
+        )
+
+
+class CompanyWrite(RequestModel):
+    name: NonEmptyStr
+    address: Annotated[str, Field(max_length=200)] | None = None
+    phone: Annotated[str, Field(max_length=30)] | None = None
+    email: Annotated[str, Field(max_length=254)] | None = None
+    slip_note: Annotated[str, Field(max_length=1500)] | None = None
+
+    def to_domain(self) -> Company:
+        return Company(
+            name=self.name,
+            address=self.address,
+            phone=self.phone,
+            email=self.email,
+            slip_note=self.slip_note,
+        )
+
+
+class CompanyRead(BaseModel):
+    name: str
+    address: str | None
+    phone: str | None
+    email: str | None
+    slip_note: str | None
+
+    @classmethod
+    def from_domain(cls, c: Company) -> "CompanyRead":
+        return cls(
+            name=c.name,
+            address=c.address,
+            phone=c.phone,
+            email=c.email,
+            slip_note=c.slip_note,
+        )
+
+
 class JobRead(BaseModel):
     id: UUID
     title: str
@@ -264,6 +341,8 @@ class JobRead(BaseModel):
     notes: str | None
     scheduled_start: datetime | None
     scheduled_end: datetime | None
+    report: ServiceReportRead | None
+    completed_at: datetime | None
     created_at: datetime
 
     @classmethod
@@ -287,8 +366,19 @@ class JobRead(BaseModel):
             notes=j.notes,
             scheduled_start=j.scheduled_start,
             scheduled_end=j.scheduled_end,
+            report=ServiceReportRead.from_domain(j.report) if j.report else None,
+            completed_at=j.completed_at,
             created_at=j.created_at,
         )
+
+
+class ServiceSlipRead(BaseModel):
+    """Everything the printed slip shows. `company` is null until it is filled in,
+    `technician_name` when nobody holds the job any more."""
+
+    company: CompanyRead | None
+    job: JobRead
+    technician_name: str | None
 
 
 class AssignRequest(RequestModel):

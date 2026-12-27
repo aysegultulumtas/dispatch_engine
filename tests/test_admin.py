@@ -24,10 +24,12 @@ from dispatch_engine.admin.data import (
 from dispatch_engine.api.csv_import import customers_in
 from dispatch_engine.domain import (
     OPERATING_TZ,
+    Company,
     Customer,
     GeoPoint,
     Job,
     JobStatus,
+    ServiceReport,
     Technician,
 )
 from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
@@ -92,7 +94,15 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
         )
         tech.take(visit, AT, [])
         visit.transition_to(JobStatus.COMPLETED)
+        visit.file_report(
+            ServiceReport(
+                work_done="Ahmet Bey'in kombisi temizlendi",
+                device="Baymak seri 4711",
+                fee_kurus=125_050,
+            )
+        )
         await repo.update_job(visit)
+        await repo.save_company(Company(name="Firma Isı", slip_note="Parça: altı ay."))
         await repo.add_note(visit, "Ahmet Bey evde yoktu, komşusu 0535 000 00 00")
         loose = await repo.add_job(
             Job(
@@ -135,7 +145,11 @@ async def test_export_holds_everything_stored_and_no_password(
         "isler.csv",
         "is-gecmisi.csv",
         "hesaplar.csv",
+        "firma.csv",
     }
+    assert "Baymak seri 4711" in csv_of(files, "isler.csv")
+    assert ";1250,50;" in csv_of(files, "isler.csv")
+    assert "Firma Isı;;;;Parça: altı ay." in csv_of(files, "firma.csv")
     customers = csv_of(files, "musteriler.csv")
     assert "'=1+1 kapı şifresi" in customers  # never a formula in the spreadsheet
     assert "0533 999 88 77" in customers
@@ -184,6 +198,8 @@ async def test_erase_leaves_no_trace_of_one_person(
 
     for trace in ("Ahmet", "Yılmaz", "111 22 33", "1112233", "Bahçelievler", "39.92", "arka kapı"):
         assert trace not in left, trace
+    assert "4711" not in left  # the device went, the fee stays in the books
+    assert ";1250,50;" in left and "Parça: altı ay." in left
     assert "komşusu" not in left  # the history note went too
     assert "Mehmet Kaya" in left and "dokunma" in left  # nobody else's
     assert card is not None and card.name == ERASED_NAME and card.deleted_at is not None
@@ -270,6 +286,13 @@ def test_under_retention_uses_the_visit_date() -> None:
     recent = JobRow(status="completed", scheduled_start=now - timedelta(days=200))
 
     assert PersonRecords([], [old, recent], []).under_retention(now) == [recent]
+    # Booked long ago, finished lately: the finishing date counts.
+    late = JobRow(
+        status="completed",
+        scheduled_start=now - timedelta(days=4 * 365),
+        completed_at=now - timedelta(days=10),
+    )
+    assert PersonRecords([], [late], []).under_retention(now) == [late]
 
 
 @pytest.mark.parametrize("name", ["", "  ", "-"])
