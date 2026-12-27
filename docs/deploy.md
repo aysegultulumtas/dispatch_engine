@@ -56,9 +56,13 @@ built, so nothing heavy runs on the server).
 ### Oracle Cloud Always Free (AMD micro, no cost)
 
 When the Arm shape has no capacity: `VM.Standard.E2.1.Micro` (1/8 OCPU, 1 GB),
-Canonical Ubuntu 24.04, same network settings. It is never reclaimed for being
-idle. With 1 GB, use a 4 GB swap file in step 1; expect the batch optimizer to
-be slow while it runs.
+Canonical Ubuntu 24.04, same network settings. Each account gets two. Oracle may
+reclaim one whose CPU *and* network use both stay under 20% for a week, so watch
+a quiet server. With 1 GB, use a 4 GB swap file in step 1; expect the batch
+optimizer to be slow while it runs.
+
+On Oracle's Ubuntu images do not use `ufw`: Oracle warns that editing the rules
+with it can stop the instance from booting. Step 1 uses `iptables`.
 
 ### Hetzner Cloud (about €6 a month)
 
