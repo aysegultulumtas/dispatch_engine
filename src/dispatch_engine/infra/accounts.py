@@ -21,11 +21,13 @@ from uuid import UUID, uuid4
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .orm import AccountRow, SessionRow
 
 SESSION_TTL = timedelta(hours=12)  # one working day; then sign in again
+MIN_PASSWORD = 12
 
 _hasher = PasswordHasher()
 # Verified against when the email is unknown, so a miss costs as long as a wrong password.
@@ -59,6 +61,18 @@ def password_matches(password_hash: str | None, password: str) -> bool:
         return False
 
 
+def is_shared_demo(email: str) -> bool:
+    """One of the public demo's published sign-ins, which nobody may change.
+
+    RFC 2606 reserves example.com, so no real person has such an address.
+    """
+    return email.lower().endswith("@example.com")
+
+
+class EmailTaken(Exception):
+    """Another account already signs in with this address."""
+
+
 def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -76,6 +90,20 @@ class AccountStore(Protocol):
         """The active account behind an unexpired session token."""
 
     async def close_session(self, token: str) -> None: ...
+
+    async def login_email(self, technician_id: UUID) -> str | None:
+        """The address this technician signs in with, or None if they cannot."""
+
+    async def set_technician_login(
+        self, technician_id: UUID, email: str, name: str, password_hash: str
+    ) -> str:
+        """Give a technician a sign-in, or replace it; their open sessions end.
+
+        Returns the stored address. Raises EmailTaken.
+        """
+
+    async def set_password(self, account_id: UUID, password_hash: str, keep_token: str) -> None:
+        """A new password; every session except `keep_token`'s ends."""
 
     async def deactivate_technician(self, technician_id: UUID) -> None:
         """Their sign-in stops working, open sessions included."""
@@ -159,6 +187,64 @@ class PostgresAccountStore:
             await session.execute(delete(SessionRow).where(SessionRow.token_hash == _digest(token)))
             await session.commit()
 
+    async def login_email(self, technician_id: UUID) -> str | None:
+        async with self._session_maker() as session:
+            found = await session.execute(
+                select(AccountRow.email).where(
+                    AccountRow.technician_id == technician_id, AccountRow.active.is_(True)
+                )
+            )
+            email: str | None = found.scalar_one_or_none()
+            return email
+
+    async def set_technician_login(
+        self, technician_id: UUID, email: str, name: str, password_hash: str
+    ) -> str:
+        email = email.lower()
+        async with self._session_maker() as session:
+            held = (
+                await session.execute(select(AccountRow).where(AccountRow.email == email))
+            ).scalar_one_or_none()
+            if held is not None and held.technician_id != technician_id:
+                # A removed technician's dead account gives its address back.
+                if held.active or held.role != Role.TECHNICIAN:
+                    raise EmailTaken
+                await session.delete(held)
+                await session.flush()
+            row = (
+                await session.execute(
+                    select(AccountRow).where(AccountRow.technician_id == technician_id)
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                row = AccountRow(
+                    id=uuid4(), technician_id=technician_id, role=Role.TECHNICIAN.value
+                )
+                session.add(row)
+            else:
+                await session.execute(delete(SessionRow).where(SessionRow.account_id == row.id))
+            row.email, row.name, row.password_hash, row.active = email, name, password_hash, True
+            try:
+                await session.commit()
+            except IntegrityError as exc:  # taken between the look-up and the write
+                raise EmailTaken from exc
+        return email
+
+    async def set_password(self, account_id: UUID, password_hash: str, keep_token: str) -> None:
+        async with self._session_maker() as session:
+            await session.execute(
+                update(AccountRow)
+                .where(AccountRow.id == account_id)
+                .values(password_hash=password_hash)
+            )
+            await session.execute(
+                delete(SessionRow).where(
+                    SessionRow.account_id == account_id,
+                    SessionRow.token_hash != _digest(keep_token),
+                )
+            )
+            await session.commit()
+
     async def deactivate_technician(self, technician_id: UUID) -> None:
         async with self._session_maker() as session:
             await session.execute(
@@ -205,6 +291,48 @@ class InMemoryAccountStore:
 
     async def close_session(self, token: str) -> None:
         self._sessions.pop(_digest(token), None)
+
+    async def login_email(self, technician_id: UUID) -> str | None:
+        return next(
+            (
+                a.email
+                for a, _ in self._accounts.values()
+                if a.technician_id == technician_id and a.active
+            ),
+            None,
+        )
+
+    async def set_technician_login(
+        self, technician_id: UUID, email: str, name: str, password_hash: str
+    ) -> str:
+        email = email.lower()
+        held = self._accounts.get(email)
+        if held is not None and held[0].technician_id != technician_id:
+            if held[0].active or held[0].role is not Role.TECHNICIAN:
+                raise EmailTaken
+            del self._accounts[email]
+        old = next(
+            (a for a, _ in self._accounts.values() if a.technician_id == technician_id), None
+        )
+        if old is not None:
+            del self._accounts[old.email]
+            self._end_sessions(old.id)
+        account = Account(email=email, name=name, role=Role.TECHNICIAN, technician_id=technician_id)
+        if old is not None:
+            account = replace(account, id=old.id)
+        self._accounts[email] = (account, password_hash)
+        return email
+
+    async def set_password(self, account_id: UUID, password_hash: str, keep_token: str) -> None:
+        for email, (account, _) in list(self._accounts.items()):
+            if account.id == account_id:
+                self._accounts[email] = (account, password_hash)
+        self._end_sessions(account_id, keep=_digest(keep_token))
+
+    def _end_sessions(self, account_id: UUID, keep: str | None = None) -> None:
+        for digest, (owner, _) in list(self._sessions.items()):
+            if owner == account_id and digest != keep:
+                del self._sessions[digest]
 
     async def deactivate_technician(self, technician_id: UUID) -> None:
         for email, (account, digest) in list(self._accounts.items()):

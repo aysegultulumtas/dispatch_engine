@@ -38,7 +38,13 @@ from dispatch_engine.domain import (
     UnplacedReason,
     day_bounds,
 )
-from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
+from dispatch_engine.infra.accounts import (
+    Account,
+    EmailTaken,
+    PostgresAccountStore,
+    Role,
+    hash_password,
+)
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -535,3 +541,36 @@ async def test_customers_are_stored_linked_to_jobs_and_soft_deleted(
     assert await repo.list_customers() == []
     kept = await repo.get_job(job.id)
     assert kept is not None and kept.customer_id == customer.id
+
+
+async def test_account_store_gives_and_resets_a_technicians_sign_in(
+    session: AsyncSession,
+) -> None:
+    repo = PostgresRepository(session, actor="test")
+    hvac = frozenset({"hvac"})
+    ada = await repo.add_technician(Technician(name="ada", max_jobs=1, skills=hvac))
+    bob = await repo.add_technician(Technician(name="bob", max_jobs=1, skills=hvac))
+    await repo.commit()
+    store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))
+    first, second = "correct horse battery", "staple battery horse"
+
+    await store.set_technician_login(ada.id, "Ada@Pilot.test", "ada", hash_password(first))
+    account = await store.authenticate("ada@pilot.test", first)
+    assert account is not None and account.technician_id == ada.id
+    token = await store.open_session(account)
+    with pytest.raises(EmailTaken):
+        await store.set_technician_login(bob.id, "ada@pilot.test", "bob", hash_password(first))
+
+    # A reset ends the session; a password change keeps the one it came from.
+    await store.set_technician_login(ada.id, "ada@pilot.test", "ada", hash_password(second))
+    assert await store.account_for(token) is None
+    kept, other = await store.open_session(account), await store.open_session(account)
+    await store.set_password(account.id, hash_password(first), keep_token=kept)
+    assert await store.account_for(kept) is not None
+    assert await store.account_for(other) is None
+
+    # A removed technician's address can be given to someone else.
+    await store.deactivate_technician(ada.id)
+    assert await store.login_email(ada.id) is None
+    await store.set_technician_login(bob.id, "ada@pilot.test", "bob", hash_password(second))
+    assert await store.login_email(bob.id) == "ada@pilot.test"

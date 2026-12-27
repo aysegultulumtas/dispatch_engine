@@ -2,10 +2,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, status
 
-from dispatch_engine.infra.accounts import SESSION_TTL, AccountStore
+from dispatch_engine.infra.accounts import (
+    SESSION_TTL,
+    AccountStore,
+    hash_password,
+    is_shared_demo,
+)
 
 from ..ratelimit import login_rate_limit, rate_limit
-from ..schemas import AccountRead, LoginRequest
+from ..schemas import AccountRead, LoginRequest, PasswordChange
 from ..security import SESSION_COOKIE, CurrentPrincipal, require_same_origin, session_cookie
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -50,6 +55,32 @@ async def logout(
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return response
+
+
+@router.post(
+    "/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    # The login limit: the current password must not be guessable with a borrowed session.
+    dependencies=[Depends(login_rate_limit)],
+)
+async def change_password(
+    payload: PasswordChange,
+    request: Request,
+    principal: CurrentPrincipal,
+    token: Annotated[str | None, Security(session_cookie)],
+) -> None:
+    """A signed-in person sets a new password; their other sessions end."""
+    account = principal.account
+    if account is None or token is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="an API key has no password")
+    if is_shared_demo(account.email):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="the demo's shared sign-ins cannot be changed"
+        )
+    store = _store(request)
+    if await store.authenticate(account.email, payload.current_password) is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="the current password is not right")
+    await store.set_password(account.id, hash_password(payload.new_password), keep_token=token)
 
 
 @router.get("/me", dependencies=[Depends(rate_limit)])

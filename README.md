@@ -249,6 +249,8 @@ the root so probes never depend on an API version.
 | GET    | `/v1/technicians`               | includes current `load`; paginated              |
 | PUT    | `/v1/technicians/{id}`          | replace the details; `409` if booked work would break |
 | DELETE | `/v1/technicians/{id}`          | only with nothing booked; ends their sign-in    |
+| GET    | `/v1/technicians/{id}/login`    | the address they sign in with, or `null`        |
+| PUT    | `/v1/technicians/{id}/login`    | `{email, password}`; give or reset their sign-in, ending their sessions |
 | POST   | `/v1/customers`                 | `{name, phone?, address?, lat?, lng?, notes?}`  |
 | GET    | `/v1/customers`                 | paginated                                       |
 | PUT    | `/v1/customers/{id}`            | a new name or phone also reaches their unfinished jobs that carried the old one |
@@ -270,6 +272,7 @@ the root so probes never depend on an API version.
 | GET    | `/v1/dispatch-runs/{id}/events` | Server-Sent Events, closes on a terminal status |
 | GET    | `/v1/events/stream`             | live change feed (SSE), see below               |
 | POST   | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/auth/me` | session sign-in |
+| POST   | `/v1/auth/password`             | `{current_password, new_password}`; your other sessions end |
 | GET    | `/v1/me/jobs`                   | the signed-in technician's day                  |
 | POST   | `/v1/admin/demo/reset`          | admin only; reload the demo day (refused unless the database is a demo) |
 | GET    | `/health`                       | liveness, no dependencies checked               |
@@ -308,9 +311,13 @@ tied to one technician and may only read its own jobs (`GET /v1/me/jobs`,
 `GET /v1/jobs/{id}`) and move them `en_route → on_site → completed`. Someone
 else's job is a `404`, not a `403`, so its existence does not leak.
 
-Accounts: the demo reset seeds a dispatcher and one account per technician
-(public demo credentials, listed on the sign-in page). Real accounts are
-created by an operator; the password is read from the terminal:
+Accounts: a dispatcher gives each technician their sign-in (and resets a
+forgotten password) from the technician list, and anyone signed in can change
+their own password; both need at least 12 characters. The demo reset seeds a
+dispatcher and one account per technician (public demo credentials on
+`example.com`, listed on the sign-in page), which nobody can change. The first
+dispatcher or admin of a real installation is created by an operator, who
+types the password in the terminal:
 
 ```sh
 docker compose run --rm migrate python -m dispatch_engine.admin create-account   --email ops@example.com --name "Ops" --role admin
@@ -445,12 +452,12 @@ This is a pilot-sized product: one company, one city, a small crew.
   the standard fix, but on one server it would add moving parts without
   removing the server itself as the single point of failure. It becomes worth
   it with a pilot.
-- **No backups on the demo.** It reloads twice a day. A pilot would add
-  server backups or a nightly `pg_dump`.
+- **Backups stay on the server.** The production stack dumps the database
+  daily and keeps 14 days, which covers a bad migration or a mistaken delete,
+  not the loss of the machine.
 - **Accounts are local, one organisation.** No SSO/OAuth, no password reset by
-  email, no multi-tenancy. An operator creates a pilot company's handful of
-  dispatchers and technicians. The machine API key is a single shared secret
-  with full access.
+  email (a dispatcher sets a technician a new one), no multi-tenancy. The
+  machine API key is a single shared secret with full access.
 - **Demo accounts are shared.** Every visitor signs in as the same dispatcher,
   so visitors share its rate limit and see each other's changes (live, which
   is half the point).

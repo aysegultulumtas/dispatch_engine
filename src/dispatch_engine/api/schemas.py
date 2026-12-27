@@ -28,7 +28,7 @@ from dispatch_engine.domain import (
     TimeWindow,
     UnplacedReason,
 )
-from dispatch_engine.infra.accounts import Account, Role
+from dispatch_engine.infra.accounts import MIN_PASSWORD, Account, Role
 
 # Dates the calendar maths can work with. A job dated year 9999 used to be stored
 # and then fail every batch run, so the edges are refused on the way in.
@@ -402,6 +402,25 @@ class DispatchRunRead(BaseModel):
 class LoginRequest(RequestModel):
     email: Annotated[str, Field(min_length=3, max_length=254)]
     password: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+NewPassword = Annotated[str, Field(min_length=MIN_PASSWORD, max_length=200)]
+
+
+class TechnicianLoginSet(RequestModel):
+    email: Annotated[str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    password: NewPassword
+
+
+class TechnicianLoginRead(BaseModel):
+    """`email` is null while the technician has no sign-in."""
+
+    email: str | None
+
+
+class PasswordChange(RequestModel):
+    current_password: Annotated[str, Field(min_length=1, max_length=200)]
+    new_password: NewPassword
 
 
 class AccountRead(BaseModel):

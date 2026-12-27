@@ -14,10 +14,14 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
+from dispatch_engine.infra.accounts import (
+    MIN_PASSWORD,
+    Account,
+    PostgresAccountStore,
+    Role,
+    hash_password,
+)
 from dispatch_engine.infra.db import DATABASE_URL
-
-MIN_PASSWORD = 12
 
 
 async def _create(account: Account, password: str) -> None:
