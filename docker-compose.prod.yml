@@ -73,6 +73,40 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # A dump of the database at start and every 24 hours, kept for 14 days. It
+  # covers a bad migration or a mistaken delete, not the loss of the server:
+  # copy the dumps elsewhere for that. Restoring: docs/deploy.md.
+  backup:
+    image: postgres:16
+    environment:
+      PGHOST: postgres
+      PGUSER: dispatch
+      PGDATABASE: dispatch
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env.prod}
+    volumes:
+      - backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          file=/backups/dispatch-$$(date -u +%Y%m%d-%H%M).dump
+          # A failed dump leaves only incoming.part, which the next one overwrites.
+          if pg_dump --format=custom --file=/backups/incoming.part && mv /backups/incoming.part "$$file"; then
+            # Old dumps go only after a new one exists.
+            find /backups -name 'dispatch-*.dump' -mtime +14 -delete
+            echo "backup written: $$file"
+            sleep 86400
+          else
+            echo "backup failed, trying again in an hour"
+            sleep 3600
+          fi
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
+  backups:
   caddy_data:
   caddy_config:

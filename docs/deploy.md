@@ -183,7 +183,17 @@ Run these on the server, in `~/dispatch_engine`, with the prefix
 - **Logs:** `… logs -f api worker caddy`
 - **A real account** (an admin, for instance):
   `… run --rm migrate python -m dispatch_engine.admin create-account --email you@example.com --name "You" --role admin`
-  (asks for the password).
+  (asks for the password). Dispatchers create technicians' sign-ins in the UI.
+- **Backups:** the `backup` service dumps the database at start and daily into
+  its volume and keeps 14 days. `… exec backup ls /backups` lists them;
+  `… logs backup` shows the last one written. To restore one, load it into a
+  new database and swap the names, so the damaged one is still there to look at:
+  `… stop api worker`,
+  `… exec backup createdb restored`,
+  `… exec backup pg_restore --dbname=restored /backups/<file>.dump`,
+  `… exec backup psql -d postgres -c 'ALTER DATABASE dispatch RENAME TO dispatch_before_restore' -c 'ALTER DATABASE restored RENAME TO dispatch'`,
+  then `deploy/deploy.sh`. For a real customer, also copy the dumps off the
+  server.
 
 And from anywhere:
 
@@ -203,8 +213,7 @@ The data goes with the server.
 - One server and one Redis: no failover. Postgres is the source of truth, so a
   Redis restart loses no runs; batch dispatch pauses until it is back, and rate
   limits are counted per API process meanwhile.
-- No backups: the demo reloads every day. A pilot would add volume backups or a
-  nightly `pg_dump` to object storage.
+- Backups stay on the server's own disk; losing the server loses them too.
 - The server pulls images from `ghcr.io`, so a deploy needs the registry to be
   up and the UI package's read token not to expire.
 - On Oracle's Always Free tier, Arm capacity is not guaranteed and an Arm
