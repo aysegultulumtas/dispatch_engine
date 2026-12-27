@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import structlog
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,6 +26,8 @@ from .idempotency import IdempotencyMiddleware
 from .ratelimit import rate_limit
 from .routes import admin, auth, customers, dispatch_runs, events, jobs, me, technicians
 from .security import TRUSTED_ORIGINS, expected_api_key
+
+log = structlog.get_logger(__name__)
 
 # Sign-in attempts per client address: a burst of 10, then one more a minute.
 LOGIN_BURST = 10
@@ -116,18 +119,21 @@ def create_app() -> FastAPI:
     async def ready() -> JSONResponse:
         # Readiness: can we actually serve? Any connection failure (refused, auth,
         # timeout) means "not yet"; the orchestrator decides what to do with that.
+        # Anyone may ask, so the reason (host names, users) goes to the log only.
         problems: dict[str, str] = {}
         try:
             async with db_engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
-        except Exception as exc:  # noqa: BLE001
-            problems["database"] = str(exc)
+        except Exception:  # noqa: BLE001
+            log.warning("not ready", dependency="database", exc_info=True)
+            problems["database"] = "unavailable"
 
         redis = Redis.from_url(REDIS_URL)
         try:
             await redis.ping()
-        except Exception as exc:  # noqa: BLE001
-            problems["redis"] = str(exc)
+        except Exception:  # noqa: BLE001
+            log.warning("not ready", dependency="redis", exc_info=True)
+            problems["redis"] = "unavailable"
         finally:
             await redis.aclose()
 

@@ -223,3 +223,17 @@ def test_day_filter_returns_the_queue_and_that_days_schedule(client: TestClient)
     assert ids == {pending["id"], booked["id"]}
     assert len(client.get("/v1/jobs").json()) == 3  # no filter: everything
     assert client.get("/v1/jobs?day=tomorrow").status_code == 422
+
+
+def test_ready_does_not_say_why_a_dependency_is_down(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Down:
+        def connect(self) -> None:
+            raise OSError("could not connect to db-host.internal:5432 as user dispatch")
+
+    monkeypatch.setattr("dispatch_engine.api.app.db_engine", Down())
+    r = client.get("/ready")  # open to anyone
+    assert r.status_code == 503
+    assert r.json()["database"] == "unavailable"
+    assert "db-host" not in r.text

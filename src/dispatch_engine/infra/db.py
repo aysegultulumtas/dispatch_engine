@@ -9,7 +9,8 @@ DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql+asyncpg://dispatch:dispatch@localhost:5432/dispatch"
 )
 
-engine: AsyncEngine = create_async_engine(DATABASE_URL)
+# hide_parameters: a failed statement's values (names, phones) stay out of the logs.
+engine: AsyncEngine = create_async_engine(DATABASE_URL, hide_parameters=True)
 async_session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
 

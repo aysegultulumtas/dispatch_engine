@@ -53,7 +53,7 @@ def enqueue_dispatch(queue: Queue, run_id: UUID) -> None:
 @asynccontextmanager
 async def worker_sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """Session factory on a private NullPool engine, disposed when the task ends."""
-    engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
+    engine = create_async_engine(DATABASE_URL, poolclass=NullPool, hide_parameters=True)
     try:
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:

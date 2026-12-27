@@ -10,6 +10,8 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		# No framing, no plugins, no injected <base> or form posting elsewhere.
+		Content-Security-Policy "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 	}
 
 	@api path /v1/* /health /ready /docs /openapi.json

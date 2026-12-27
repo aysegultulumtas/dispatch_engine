@@ -25,3 +25,10 @@ def test_tracing_stays_off_without_the_standard_otel_endpoint(
     configure_tracing()
     # No provider installed → no exporter trying (and failing) to reach localhost:4317.
     assert isinstance(trace.get_tracer_provider(), ProxyTracerProvider)
+
+
+@pytest.mark.parametrize("given", ["x" * 65, "two words", "<script>"])
+def test_request_id_from_a_caller_must_be_short_and_plain(client: TestClient, given: str) -> None:
+    # It is written to the log and sent back.
+    r = client.get("/health", headers={"X-Request-ID": given})
+    uuid.UUID(r.headers["X-Request-ID"])
