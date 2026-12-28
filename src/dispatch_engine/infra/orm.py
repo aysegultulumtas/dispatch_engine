@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -10,6 +10,7 @@ from sqlalchemy import (
     ARRAY,
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Identity,
@@ -69,6 +70,25 @@ class CustomerRow(TimestampedRow, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class DeviceRow(TimestampedRow, Base):
+    __tablename__ = "devices"
+    __table_args__ = (
+        CheckConstraint("interval_months IS NULL OR interval_months > 0", name="interval_positive"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    customer_id: Mapped[UUID] = mapped_column(ForeignKey("customers.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    skill: Mapped[str] = mapped_column(String(100))
+    serial_number: Mapped[str | None] = mapped_column(String(60))
+    warranty_until: Mapped[date | None] = mapped_column(Date)
+    interval_months: Mapped[int | None]
+    last_maintenance_on: Mapped[date | None] = mapped_column(Date)
+    next_due_on: Mapped[date | None] = mapped_column(Date, index=True)
+    notes: Mapped[str | None] = mapped_column(String(500))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class JobRow(TimestampedRow, Base):
     __tablename__ = "jobs"
     __table_args__ = (
@@ -97,6 +117,9 @@ class JobRow(TimestampedRow, Base):
     customer_name: Mapped[str | None] = mapped_column(String(100))
     customer_phone: Mapped[str | None] = mapped_column(String(30))
     notes: Mapped[str | None] = mapped_column(String(1000))
+    device_id: Mapped[UUID | None] = mapped_column(ForeignKey("devices.id"), index=True)
+    device_label: Mapped[str | None] = mapped_column(String(170))  # name · serial number
+    maintenance: Mapped[bool] = mapped_column(server_default=text("false"))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The service slip (domain ServiceReport); work_done NULL means none was filed.

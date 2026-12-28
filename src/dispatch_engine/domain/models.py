@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -13,6 +13,7 @@ from .exceptions import (
     CapacityExceeded,
     ChargedUnderWarranty,
     CustomerHasOpenJobs,
+    DeviceNotOfCustomer,
     HasBookedWork,
     InvalidTransition,
     ScheduleConflict,
@@ -20,7 +21,7 @@ from .exceptions import (
     TechnicianUnavailable,
 )
 from .geo import GeoPoint
-from .scheduling import check_fit, local_clock, local_day, shift_bounds
+from .scheduling import add_months, check_fit, local_clock, local_day, shift_bounds
 
 if TYPE_CHECKING:
     from .explain import RunReport
@@ -131,6 +132,9 @@ class Job:
     customer_name: str | None = None
     customer_phone: str | None = None
     notes: str | None = None
+    device_id: UUID | None = None  # the customer's appliance this visit is for
+    device_label: str | None = None  # copied from it, as the technician sees it
+    maintenance: bool = False  # finishing it sets the device's next maintenance date
     status: JobStatus = JobStatus.PENDING
     technician_id: UUID | None = None
     scheduled_start: datetime | None = None
@@ -168,7 +172,16 @@ class Job:
             self.customer_name,
             self.customer_phone,
             self.notes,
+            self.device_id,
+            self.device_label,
+            self.maintenance,
         )
+
+    def use_device(self, device: Device) -> None:
+        """Point the job at one of its own customer's devices."""
+        if device.customer_id != self.customer_id:
+            raise DeviceNotOfCustomer(f"{device.label} belongs to another customer")
+        self.device_id, self.device_label = device.id, device.label
 
     def revise(self, updated: Job, technician: Technician | None, booked: Sequence[Job]) -> None:
         """Take over `updated`'s details. A booked job must still fit where it is:
@@ -190,6 +203,9 @@ class Job:
         self.customer_name = updated.customer_name
         self.customer_phone = updated.customer_phone
         self.notes = updated.notes
+        self.device_id = updated.device_id
+        self.device_label = updated.device_label
+        self.maintenance = updated.maintenance
 
     def follow_customer(self, before: Customer, after: Customer) -> bool:
         """Pick up a corrected name or phone if this job is still ahead and still
@@ -267,6 +283,72 @@ class Customer:
     def ensure_removable(self, jobs: Sequence[Job]) -> None:
         if ahead := sum(job.status in UNFINISHED_STATUSES for job in jobs):
             raise CustomerHasOpenJobs(f"{self.name} still has {ahead} unfinished job(s)")
+
+
+@dataclass
+class Device:
+    """An appliance at a customer's: what gets maintained, and when it is due again."""
+
+    customer_id: UUID
+    name: str  # make and model, as the firm calls it
+    skill: str  # what a technician needs to service it
+    id: UUID = field(default_factory=uuid4)
+    serial_number: str | None = None
+    warranty_until: date | None = None
+    interval_months: int | None = 12  # None: no periodic maintenance
+    last_maintenance_on: date | None = None
+    next_due_on: date | None = None  # None: not on the maintenance list
+    notes: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} · {self.serial_number}" if self.serial_number else self.name
+
+    def due_after(self, day: date) -> date | None:
+        """When maintenance done on `day` comes due again."""
+        return None if self.interval_months is None else add_months(day, self.interval_months)
+
+    def plan(self) -> None:
+        """Fill in the next date from the last visit, unless one is already set."""
+        if self.next_due_on is None and self.last_maintenance_on:
+            self.next_due_on = self.due_after(self.last_maintenance_on)
+
+    def revise(self, updated: Device, jobs: Sequence[Job]) -> list[Job]:
+        """Take over `updated`'s details; returns the unfinished jobs that changed
+        with them. A next date nobody retyped follows a new interval or last visit."""
+        due = updated.next_due_on
+        base = (updated.interval_months, updated.last_maintenance_on)
+        if due == self.next_due_on and base != (self.interval_months, self.last_maintenance_on):
+            if updated.interval_months is None or updated.last_maintenance_on:
+                due = None  # recomputed below, or no longer due at all
+        old_label = self.label
+        self.name = updated.name
+        self.skill = updated.skill
+        self.serial_number = updated.serial_number
+        self.warranty_until = updated.warranty_until
+        self.interval_months = updated.interval_months
+        self.last_maintenance_on = updated.last_maintenance_on
+        self.next_due_on = due
+        self.notes = updated.notes
+        self.plan()
+        changed = [
+            j
+            for j in jobs
+            if j.status in UNFINISHED_STATUSES
+            and j.device_label == old_label
+            and old_label != self.label
+        ]
+        for job in changed:
+            job.device_label = self.label
+        return changed
+
+    def record_maintenance(self, day: date) -> None:
+        """A maintenance visit was done on `day`."""
+        if self.last_maintenance_on and day < self.last_maintenance_on:
+            return  # an older visit, ticked off late
+        self.last_maintenance_on = day
+        self.next_due_on = self.due_after(day)
 
 
 class JobEventKind(StrEnum):

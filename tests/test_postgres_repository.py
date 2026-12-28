@@ -26,6 +26,7 @@ from dispatch_engine.domain import (
     Assignment,
     Company,
     Customer,
+    Device,
     DispatchRun,
     GeoPoint,
     Job,
@@ -631,3 +632,41 @@ async def test_service_reports_and_company_details_are_stored(session: AsyncSess
     assert await repo.get_company() == Company(name="Ada Klima Ltd")
     kinds = [e.kind for e in await repo.list_job_events(job.id)]
     assert kinds.count(JobEventKind.REPORTED) == 1
+
+
+async def test_devices_are_listed_when_due_and_go_with_their_customer(
+    session: AsyncSession,
+) -> None:
+    repo = PostgresRepository(session, actor="test")
+    ayse = await repo.add_customer(Customer(name="Ayşe", phone="0532 000 00 01"))
+    boiler = Device(ayse.id, "Baymak", "hvac", last_maintenance_on=date(2025, 12, 1))
+    boiler.plan()
+    other = Device(ayse.id, "Daikin", "hvac", serial_number="SN-2", next_due_on=date(2027, 6, 1))
+    await repo.add_device(boiler)
+    await repo.add_device(other)
+    visit = Job(title="Service", skill="hvac", customer_id=ayse.id, maintenance=True)
+    visit.use_device(boiler)
+    await repo.add_job(visit)
+    await repo.commit()
+
+    stored = await repo.get_device(boiler.id)
+    assert stored is not None and stored.next_due_on == date(2026, 12, 1)
+    assert [(d.id, c.name) for d, c in await repo.list_due_devices(DAY, limit=10)] == [
+        (boiler.id, "Ayşe")
+    ]
+    assert [j.id for j in await repo.list_unfinished_jobs_for_devices([boiler.id])] == [visit.id]
+    assert await repo.list_unfinished_jobs_for_devices([]) == []
+    assert {d.id for d in await repo.list_devices(customer_id=ayse.id)} == {boiler.id, other.id}
+    reloaded = await repo.get_job(visit.id)
+    assert reloaded is not None
+    assert (reloaded.device_id, reloaded.device_label, reloaded.maintenance) == (
+        boiler.id,
+        "Baymak",
+        True,
+    )
+
+    await repo.delete_customer(ayse)
+    await repo.commit()
+
+    assert await repo.list_devices() == []
+    assert await repo.list_due_devices(DAY, limit=10) == []

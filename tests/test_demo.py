@@ -1,8 +1,14 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from dispatch_engine.demo.seed import JOB_COUNT, build_demo, default_day, demo_customers
+from dispatch_engine.demo.seed import (
+    JOB_COUNT,
+    build_demo,
+    default_day,
+    demo_customers,
+    demo_devices,
+)
 from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, booked_by_technician
 
 DAY = date(2026, 12, 7)
@@ -74,3 +80,16 @@ def test_every_demo_job_belongs_to_one_customer_with_their_phone() -> None:
         assert job.customer_id is not None
         customer = customers[job.customer_id]
         assert (job.customer_name, job.customer_phone) == (customer.name, customer.phone)
+
+
+def test_the_demo_has_maintenance_both_overdue_and_coming_up() -> None:
+    _, jobs = build_demo(DAY)
+    customers = demo_customers(jobs)
+    devices = demo_devices(DAY, customers, jobs)
+
+    due = sorted(d.next_due_on for d in devices if d.next_due_on)
+    assert due[0] < DAY < due[-1] - timedelta(days=30)  # late, soon and further out
+    linked = [j for j in jobs if j.maintenance]
+    assert linked and all(j.device_label and j.customer_id for j in linked)
+    owners = {d.id: d.customer_id for d in devices}
+    assert all(owners[j.device_id] == j.customer_id for j in linked)  # type: ignore[index]

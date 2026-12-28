@@ -22,6 +22,7 @@ from dispatch_engine.domain import (
     OPERATING_TZ,
     Company,
     Customer,
+    Device,
     DispatchEngine,
     GeoPoint,
     Job,
@@ -29,6 +30,7 @@ from dispatch_engine.domain import (
     Priority,
     Technician,
     TimeWindow,
+    add_months,
 )
 from dispatch_engine.infra.accounts import Role, hash_password
 from dispatch_engine.infra.orm import AccountRow, CompanyRow, CustomerRow, JobRow, TechnicianRow
@@ -125,6 +127,20 @@ PRIORITY_MIX = (
 )
 
 
+# Appliances beyond those the day's boiler visits are for: (name, days from the
+# demo day until maintenance is due). Some late, some within a month, one further out.
+EXTRA_DEVICES = (
+    ("Vaillant ecoTEC boiler", -40),
+    ("Daikin split AC", -12),
+    ("Baymak combi boiler", -3),
+    ("Mitsubishi split AC", 4),
+    ("Bosch combi boiler", 11),
+    ("Arçelik split AC", 19),
+    ("Demirdöküm combi boiler", 27),
+    ("Buderus boiler", 75),
+)
+
+
 def _near(rng: random.Random, district: District) -> GeoPoint:
     # Around a point chosen inland (±250-650 m), so pins stay on land.
     return GeoPoint(
@@ -202,11 +218,40 @@ def demo_customers(jobs: list[Job]) -> list[Customer]:
     return list(by_name.values())
 
 
+def demo_devices(day: date, customers: list[Customer], jobs: list[Job]) -> list[Device]:
+    """A boiler for each annual-service visit of the day (linked to it, due today),
+    then a few more so the maintenance list has something to show."""
+    devices: dict[UUID, Device] = {}
+
+    def add(customer_id: UUID, name: str, due: date) -> Device:
+        device = Device(
+            customer_id,
+            name,
+            "hvac",
+            serial_number=f"DEMO-{1001 + len(devices)}",
+            last_maintenance_on=add_months(due, -12),
+            next_due_on=due,
+        )
+        devices[customer_id] = device
+        return device
+
+    for job in jobs:
+        if job.title == "Boiler annual service" and job.customer_id is not None:
+            boiler = devices.get(job.customer_id) or add(job.customer_id, "Combi boiler", day)
+            job.use_device(boiler)
+            job.maintenance = True
+    others = [c for c in customers if c.id not in devices]
+    for customer, (name, days) in zip(others[1::2], EXTRA_DEVICES, strict=False):
+        add(customer.id, name, day + timedelta(days=days))
+    return list(devices.values())
+
+
 _WIPE = (
     "DELETE FROM sessions",
     "DELETE FROM users WHERE role <> 'admin'",
     "DELETE FROM job_events",
     "DELETE FROM jobs",
+    "DELETE FROM devices",
     "DELETE FROM customers",
     "DELETE FROM technicians",
     "DELETE FROM dispatch_runs",
@@ -234,8 +279,11 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
     await repo.save_company(DEMO_COMPANY)
     for technician in technicians:
         await repo.add_technician(technician)
-    for customer in demo_customers(jobs):
+    customers = demo_customers(jobs)
+    for customer in customers:
         await repo.add_customer(customer)
+    for device in demo_devices(day, customers, jobs):
+        await repo.add_device(device)
     for job in jobs:
         await repo.add_job(job)
 

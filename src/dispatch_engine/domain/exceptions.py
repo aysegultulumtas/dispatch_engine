@@ -43,6 +43,12 @@ class CustomerHasOpenJobs(DomainError):
     code = "customer_has_open_jobs"
 
 
+class DeviceNotOfCustomer(DomainError):
+    """A job's device must belong to the job's customer."""
+
+    code = "device_not_of_customer"
+
+
 class ChargedUnderWarranty(DomainError):
     """A repair under warranty cannot carry a fee."""
 

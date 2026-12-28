@@ -26,6 +26,7 @@ from dispatch_engine.domain import (
     OPERATING_TZ,
     Company,
     Customer,
+    Device,
     GeoPoint,
     Job,
     JobStatus,
@@ -92,6 +93,11 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
                 notes="arka kapı",
             )
         )
+        device = Device(
+            ahmet.id, "Salon kliması", "kombi", serial_number="AH-9090", next_due_on=AT.date()
+        )
+        await repo.add_device(device)
+        visit.use_device(device)
         tech.take(visit, AT, [])
         visit.transition_to(JobStatus.COMPLETED)
         visit.file_report(
@@ -115,6 +121,7 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
         loose.transition_to(JobStatus.CANCELLED)
         await repo.update_job(loose)
         mehmet = await repo.add_customer(Customer(name="Mehmet Kaya", phone="0533 999 88 77"))
+        await repo.add_device(Device(mehmet.id, "Mutfak kombisi", "kombi", serial_number="MH-1"))
         other = await repo.add_job(
             Job(title="Mehmet klima", skill="kombi", customer_id=mehmet.id, notes="dokunma")
         )
@@ -146,7 +153,11 @@ async def test_export_holds_everything_stored_and_no_password(
         "is-gecmisi.csv",
         "hesaplar.csv",
         "firma.csv",
+        "cihazlar.csv",
     }
+    devices = csv_of(files, "cihazlar.csv")
+    assert "Ahmet Yılmaz;0532 111 22 33;Salon kliması;AH-9090;kombi;;12;;2026-12-07" in devices
+    assert "Salon kliması · AH-9090" in csv_of(files, "isler.csv")
     assert "Baymak seri 4711" in csv_of(files, "isler.csv")
     assert ";1250,50;" in csv_of(files, "isler.csv")
     assert "Firma Isı;;;;Parça: altı ay." in csv_of(files, "firma.csv")
@@ -175,7 +186,7 @@ async def test_one_persons_export_holds_only_theirs(
         records = await person_records(session, phone="+905321112233", name=None)
         files = await export_files(session, records)
 
-    assert set(files) == {"musteriler.csv", "isler.csv", "is-gecmisi.csv"}
+    assert set(files) == {"musteriler.csv", "isler.csv", "is-gecmisi.csv", "cihazlar.csv"}
     everything = "".join(files.values())
     assert "Ahmet Yılmaz" in everything and "A. Yılmaz" in everything
     assert "Mehmet" not in everything
@@ -201,6 +212,7 @@ async def test_erase_leaves_no_trace_of_one_person(
     assert "4711" not in left  # the device went, the fee stays in the books
     assert ";1250,50;" in left and "Parça: altı ay." in left
     assert "komşusu" not in left  # the history note went too
+    assert "AH-9090" not in left and "Salon" not in left and "MH-1" in left
     assert "Mehmet Kaya" in left and "dokunma" in left  # nobody else's
     assert card is not None and card.name == ERASED_NAME and card.deleted_at is not None
     assert job is not None and job.status == JobStatus.COMPLETED and job.title == "kombi"
@@ -235,7 +247,8 @@ async def test_erase_command_erases_and_says_what_to_keep(
     await cli._erase("0532 111 22 33", "ahmet yılmaz", confirmed=True)
 
     printed = capsys.readouterr().out
-    assert f"erased cards: {ahmet.id}; jobs: 1; notes: 1" in printed
+    assert "device: Salon kliması · AH-9090" in printed
+    assert f"erased cards: {ahmet.id}; jobs: 1; notes: 1; devices: 1" in printed
 
 
 async def test_nothing_found_is_an_error(sessions: async_sessionmaker[AsyncSession]) -> None:
@@ -285,14 +298,14 @@ def test_under_retention_uses_the_visit_date() -> None:
     old = JobRow(status="completed", scheduled_start=now - timedelta(days=4 * 365))
     recent = JobRow(status="completed", scheduled_start=now - timedelta(days=200))
 
-    assert PersonRecords([], [old, recent], []).under_retention(now) == [recent]
+    assert PersonRecords([], [], [old, recent], []).under_retention(now) == [recent]
     # Booked long ago, finished lately: the finishing date counts.
     late = JobRow(
         status="completed",
         scheduled_start=now - timedelta(days=4 * 365),
         completed_at=now - timedelta(days=10),
     )
-    assert PersonRecords([], [late], []).under_retention(now) == [late]
+    assert PersonRecords([], [], [late], []).under_retention(now) == [late]
 
 
 @pytest.mark.parametrize("name", ["", "  ", "-"])

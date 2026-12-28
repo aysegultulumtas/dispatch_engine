@@ -29,6 +29,7 @@ from .routes import (
     auth,
     company,
     customers,
+    devices,
     dispatch_runs,
     events,
     jobs,
@@ -92,6 +93,7 @@ def create_app() -> FastAPI:
     data = APIRouter(dependencies=[Depends(rate_limit)])
     data.include_router(technicians.router)
     data.include_router(customers.router)
+    data.include_router(devices.router)
     data.include_router(company.router)
     data.include_router(jobs.router)
     data.include_router(dispatch_runs.router)

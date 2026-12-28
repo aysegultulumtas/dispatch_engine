@@ -6,20 +6,23 @@ database holds now, never from a row cached earlier in the same session (the SSE
 stream polls on one long-lived session; the worker re-reads after locking).
 """
 
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, Select, and_, delete, func, or_, select, tuple_
+from sqlalchemy import CursorResult, Select, and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import SessionTransaction, selectinload
 
 from dispatch_engine.domain import (
     OPEN_STATUSES,
+    UNFINISHED_STATUSES,
     Assignment,
     Company,
     Customer,
+    Device,
     DispatchRun,
     DispatchRunStatus,
     GeoPoint,
@@ -36,11 +39,20 @@ from dispatch_engine.domain import (
     UnplacedReason,
 )
 
-from .orm import CompanyRow, CustomerRow, DispatchRunRow, JobEventRow, JobRow, TechnicianRow
+from .orm import (
+    CompanyRow,
+    CustomerRow,
+    DeviceRow,
+    DispatchRunRow,
+    JobEventRow,
+    JobRow,
+    TechnicianRow,
+)
 from .repository import Keyset
 
 _FINISHED = (DispatchRunStatus.SUCCEEDED.value, DispatchRunStatus.FAILED.value)
 _OPEN = [s.value for s in OPEN_STATUSES]
+_UNFINISHED = [s.value for s in UNFINISHED_STATUSES]
 _FRESH = {"populate_existing": True}
 # Arbitrary key for PostgresRepository.lock_writes; no other advisory lock exists here.
 _WRITE_LOCK = 7_310_001
@@ -86,6 +98,34 @@ def _write_customer(row: CustomerRow, customer: Customer) -> None:
     row.notes = customer.notes
 
 
+def _device_to_domain(row: DeviceRow) -> Device:
+    return Device(
+        id=row.id,
+        customer_id=row.customer_id,
+        name=row.name,
+        skill=row.skill,
+        serial_number=row.serial_number,
+        warranty_until=row.warranty_until,
+        interval_months=row.interval_months,
+        last_maintenance_on=row.last_maintenance_on,
+        next_due_on=row.next_due_on,
+        notes=row.notes,
+        created_at=row.created_at,
+    )
+
+
+def _write_device(row: DeviceRow, device: Device) -> None:
+    row.customer_id = device.customer_id
+    row.name = device.name
+    row.skill = device.skill
+    row.serial_number = device.serial_number
+    row.warranty_until = device.warranty_until
+    row.interval_months = device.interval_months
+    row.last_maintenance_on = device.last_maintenance_on
+    row.next_due_on = device.next_due_on
+    row.notes = device.notes
+
+
 def _job_to_domain(row: JobRow) -> Job:
     return Job(
         id=row.id,
@@ -104,6 +144,9 @@ def _job_to_domain(row: JobRow) -> Job:
         customer_name=row.customer_name,
         customer_phone=row.customer_phone,
         notes=row.notes,
+        device_id=row.device_id,
+        device_label=row.device_label,
+        maintenance=row.maintenance,
         status=JobStatus(row.status),
         technician_id=row.technician_id,
         scheduled_start=row.scheduled_start,
@@ -135,6 +178,9 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.customer_name = job.customer_name
     row.customer_phone = job.customer_phone
     row.notes = job.notes
+    row.device_id = job.device_id
+    row.device_label = job.device_label
+    row.maintenance = job.maintenance
     row.technician_id = job.technician_id
     row.scheduled_start = job.scheduled_start
     row.work_done = job.report.work_done if job.report else None
@@ -259,6 +305,10 @@ def _customers() -> Select[tuple[CustomerRow]]:
     return select(CustomerRow).where(CustomerRow.deleted_at.is_(None))
 
 
+def _devices() -> Select[tuple[DeviceRow]]:
+    return select(DeviceRow).where(DeviceRow.deleted_at.is_(None))
+
+
 def _jobs() -> Select[tuple[JobRow]]:
     return select(JobRow).where(JobRow.deleted_at.is_(None))
 
@@ -380,9 +430,80 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"customer {customer.id} not found")
         row.deleted_at = datetime.now(UTC)
+        await self._session.execute(
+            update(DeviceRow)
+            .where(DeviceRow.customer_id == customer.id, DeviceRow.deleted_at.is_(None))
+            .values(deleted_at=row.deleted_at)
+        )
 
     async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]:
         stmt = _jobs().where(JobRow.customer_id == customer_id)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_job_to_domain(row) for row in rows]
+
+    async def add_device(self, device: Device) -> Device:
+        await self.lock_writes()
+        row = DeviceRow(id=device.id, created_at=device.created_at)
+        _write_device(row, device)
+        self._session.add(row)
+        await self._session.flush()
+        return device
+
+    async def get_device(self, device_id: UUID, *, for_update: bool = False) -> Device | None:
+        stmt = _devices().where(DeviceRow.id == device_id)
+        if for_update:
+            await self.lock_writes()
+            stmt = stmt.with_for_update()
+        row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
+        return _device_to_domain(row) if row else None
+
+    async def list_devices(
+        self,
+        limit: int | None = None,
+        after: Keyset | None = None,
+        customer_id: UUID | None = None,
+    ) -> list[Device]:
+        stmt = _devices().order_by(DeviceRow.created_at, DeviceRow.id)
+        if customer_id is not None:
+            stmt = stmt.where(DeviceRow.customer_id == customer_id)
+        if after is not None:
+            stmt = stmt.where(tuple_(DeviceRow.created_at, DeviceRow.id) > after)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_device_to_domain(row) for row in rows]
+
+    async def update_device(self, device: Device) -> None:
+        await self.lock_writes()
+        row = await self._session.get(DeviceRow, device.id)
+        if row is None:
+            raise ValueError(f"device {device.id} not found")
+        _write_device(row, device)
+
+    async def delete_device(self, device: Device) -> None:
+        await self.lock_writes()
+        row = await self._session.get(DeviceRow, device.id)
+        if row is None:
+            raise ValueError(f"device {device.id} not found")
+        row.deleted_at = datetime.now(UTC)
+
+    async def list_due_devices(self, by: date, limit: int) -> list[tuple[Device, Customer]]:
+        stmt = (
+            select(DeviceRow, CustomerRow)
+            .join(CustomerRow, CustomerRow.id == DeviceRow.customer_id)
+            .where(
+                DeviceRow.deleted_at.is_(None),
+                CustomerRow.deleted_at.is_(None),
+                DeviceRow.next_due_on <= by,
+            )
+            .order_by(DeviceRow.next_due_on, DeviceRow.id)
+            .limit(limit)
+        )
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).tuples().all()
+        return [(_device_to_domain(d), _customer_to_domain(c)) for d, c in rows]
+
+    async def list_unfinished_jobs_for_devices(self, device_ids: Sequence[UUID]) -> list[Job]:
+        stmt = _jobs().where(JobRow.device_id.in_(device_ids), JobRow.status.in_(_UNFINISHED))
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 

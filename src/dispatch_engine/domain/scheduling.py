@@ -8,6 +8,7 @@ timezone (one city per deployment); every stored moment is timezone-aware.
 from __future__ import annotations
 
 import math
+from calendar import monthrange
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -32,6 +33,13 @@ def local_day(moment: datetime) -> date:
 
 def local_clock(moment: datetime) -> str:
     return moment.astimezone(OPERATING_TZ).strftime("%H:%M")
+
+
+def add_months(day: date, months: int) -> date:
+    """The same day `months` later; the 31st becomes the target month's last day."""
+    year, month = divmod(day.month - 1 + months, 12)
+    year, month = day.year + year, month + 1
+    return date(year, month, min(day.day, monthrange(year, month)[1]))
 
 
 def day_bounds(day: date) -> tuple[datetime, datetime]:

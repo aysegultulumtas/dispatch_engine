@@ -12,7 +12,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from dispatch_engine.domain import Job, JobStatus, booked_by_technician, day_bounds
+from dispatch_engine.domain import (
+    Device,
+    Job,
+    JobStatus,
+    booked_by_technician,
+    day_bounds,
+    local_day,
+)
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
 from ..deps import Engine, Repository
@@ -60,10 +67,20 @@ async def _known_customer(repo: RepositoryProtocol, customer_id: UUID | None) ->
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="customer not found")
 
 
+async def _known_device(repo: RepositoryProtocol, device_id: UUID) -> Device:
+    device = await repo.get_device(device_id, for_update=True)
+    if device is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="device not found")
+    return device
+
+
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=staff_only)
 async def create_job(payload: JobCreate, repo: Repository) -> JobRead:
     await _known_customer(repo, payload.customer_id)
-    job = await repo.add_job(payload.to_domain())
+    job = payload.to_domain()
+    if payload.device_id:
+        job.use_device(await _known_device(repo, payload.device_id))
+    await repo.add_job(job)
     await repo.commit()
     return JobRead.from_domain(job)
 
@@ -185,6 +202,11 @@ async def transition_job(
     job = await _job_or_404(repo, job_id, principal, for_update=True)
     job.transition_to(payload.to)
     await repo.update_job(job)
+    if job.maintenance and job.device_id and job.completed_at:
+        # The device's next date moves in the same transaction; a removed one stays.
+        if device := await repo.get_device(job.device_id, for_update=True):
+            device.record_maintenance(local_day(job.completed_at))
+            await repo.update_device(device)
     await repo.commit()
     return JobRead.from_domain(job)
 
@@ -207,7 +229,13 @@ async def update_job(job_id: UUID, payload: JobCreate, repo: Repository) -> JobR
     if job.technician_id != holder:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="the job just moved, reload it")
     booked = booked_by_technician(await repo.list_open_jobs()).get(holder, []) if holder else []
-    job.revise(payload.to_domain(), technician, booked)
+    updated = payload.to_domain()
+    if payload.device_id:
+        if (payload.device_id, payload.customer_id) == (job.device_id, job.customer_id):
+            updated.device_id, updated.device_label = job.device_id, job.device_label
+        else:
+            updated.use_device(await _known_device(repo, payload.device_id))
+    job.revise(updated, technician, booked)
     await repo.update_job(job)
     await repo.commit()
     return JobRead.from_domain(job)

@@ -2,14 +2,16 @@
 no real I/O happens here, the object already holds the current state in place.
 Single-threaded by construction, so for_update and commit() have nothing to do."""
 
-from collections.abc import Iterable
-from datetime import UTC, datetime
+from collections.abc import Iterable, Sequence
+from datetime import UTC, date, datetime
 from typing import Protocol
 from uuid import UUID
 
 from dispatch_engine.domain import (
+    UNFINISHED_STATUSES,
     Company,
     Customer,
+    Device,
     DispatchRun,
     DispatchRunStatus,
     Job,
@@ -41,6 +43,7 @@ class InMemoryRepository:
     def __init__(self, actor: str = "api") -> None:
         self._actor = actor
         self._customers: dict[UUID, Customer] = {}
+        self._devices: dict[UUID, Device] = {}
         self._technicians: dict[UUID, Technician] = {}
         self._jobs: dict[UUID, Job] = {}
         # last persisted (status, technician, start) per job, to spot a change
@@ -103,9 +106,47 @@ class InMemoryRepository:
 
     async def delete_customer(self, customer: Customer) -> None:
         del self._customers[customer.id]
+        self._devices = {k: d for k, d in self._devices.items() if d.customer_id != customer.id}
 
     async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]:
         return [j for j in self._jobs.values() if j.customer_id == customer_id]
+
+    async def add_device(self, device: Device) -> Device:
+        self._devices[device.id] = device
+        return device
+
+    async def get_device(self, device_id: UUID, *, for_update: bool = False) -> Device | None:
+        return self._devices.get(device_id)
+
+    async def list_devices(
+        self,
+        limit: int | None = None,
+        after: Keyset | None = None,
+        customer_id: UUID | None = None,
+    ) -> list[Device]:
+        devices = self._devices.values()
+        mine = [d for d in devices if customer_id is None or d.customer_id == customer_id]
+        return _page(mine, limit, after)
+
+    async def update_device(self, device: Device) -> None:
+        self._devices[device.id] = device
+
+    async def delete_device(self, device: Device) -> None:
+        del self._devices[device.id]
+
+    async def list_due_devices(self, by: date, limit: int) -> list[tuple[Device, Customer]]:
+        due = sorted(
+            (d.next_due_on, d.id, d) for d in self._devices.values() if d.next_due_on is not None
+        )
+        return [(d, self._customers[d.customer_id]) for on, _, d in due if on <= by][:limit]
+
+    async def list_unfinished_jobs_for_devices(self, device_ids: Sequence[UUID]) -> list[Job]:
+        wanted = set(device_ids)
+        return [
+            j
+            for j in self._jobs.values()
+            if j.device_id in wanted and j.status in UNFINISHED_STATUSES
+        ]
 
     async def add_job(self, job: Job) -> Job:
         self._jobs[job.id] = job

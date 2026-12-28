@@ -17,6 +17,7 @@ from pydantic_core import PydanticCustomError
 from dispatch_engine.domain import (
     Company,
     Customer,
+    Device,
     DispatchRun,
     DispatchRunStatus,
     GeoPoint,
@@ -181,6 +182,67 @@ class CustomerRead(BaseModel):
         )
 
 
+class DeviceDetails(RequestModel):
+    """A customer's appliance. `next_due_on` empty: worked out from the last
+    maintenance and the interval (no interval: no periodic maintenance)."""
+
+    name: NonEmptyStr
+    skill: NonEmptyStr
+    serial_number: Annotated[str, Field(max_length=60)] | None = None
+    warranty_until: Day | None = None
+    interval_months: Annotated[int, Field(ge=1, le=60)] | None = 12
+    last_maintenance_on: Day | None = None
+    next_due_on: Day | None = None
+    notes: Annotated[str, Field(max_length=500)] | None = None
+
+    def to_domain(self, customer_id: UUID) -> Device:
+        return Device(
+            customer_id=customer_id,
+            name=self.name,
+            skill=self.skill,
+            serial_number=(self.serial_number or "").strip() or None,
+            warranty_until=self.warranty_until,
+            interval_months=self.interval_months,
+            last_maintenance_on=self.last_maintenance_on,
+            next_due_on=self.next_due_on,
+            notes=self.notes,
+        )
+
+
+class DeviceCreate(DeviceDetails):
+    customer_id: UUID
+
+
+class DeviceRead(BaseModel):
+    id: UUID
+    customer_id: UUID
+    name: str
+    skill: str
+    serial_number: str | None
+    label: str
+    warranty_until: date | None
+    interval_months: int | None
+    last_maintenance_on: date | None
+    next_due_on: date | None
+    notes: str | None
+
+    @classmethod
+    def from_domain(cls, d: Device) -> "DeviceRead":
+        return cls(
+            id=d.id,
+            customer_id=d.customer_id,
+            name=d.name,
+            skill=d.skill,
+            serial_number=d.serial_number,
+            label=d.label,
+            warranty_until=d.warranty_until,
+            interval_months=d.interval_months,
+            last_maintenance_on=d.last_maintenance_on,
+            next_due_on=d.next_due_on,
+            notes=d.notes,
+        )
+
+
 class ImportRowError(BaseModel):
     row: int  # as the spreadsheet numbers it: the header is row 1
     column: str | None  # the header as the file writes it; null for the whole row
@@ -218,9 +280,13 @@ class JobCreate(RequestModel):
     customer_name: Annotated[str, Field(max_length=100)] | None = None
     customer_phone: Annotated[str, Field(max_length=30)] | None = None
     notes: Annotated[str, Field(max_length=1000)] | None = None
+    device_id: UUID | None = None  # one of the customer's appliances
+    maintenance: bool = False  # a periodic maintenance visit for that device
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        if self.maintenance and self.device_id is None:
+            raise ValueError("a maintenance visit needs device_id")
         _both_or_neither(self.lat, self.lng, "lat and lng")
         _both_or_neither(self.window_start, self.window_end, "window_start and window_end")
         if self.window_start and self.window_end and self.window_end <= self.window_start:
@@ -244,6 +310,7 @@ class JobCreate(RequestModel):
             customer_name=self.customer_name,
             customer_phone=self.customer_phone,
             notes=self.notes,
+            maintenance=self.maintenance,
         )
 
 
@@ -339,6 +406,9 @@ class JobRead(BaseModel):
     customer_name: str | None
     customer_phone: str | None
     notes: str | None
+    device_id: UUID | None
+    device_label: str | None
+    maintenance: bool
     scheduled_start: datetime | None
     scheduled_end: datetime | None
     report: ServiceReportRead | None
@@ -364,6 +434,9 @@ class JobRead(BaseModel):
             customer_name=j.customer_name,
             customer_phone=j.customer_phone,
             notes=j.notes,
+            device_id=j.device_id,
+            device_label=j.device_label,
+            maintenance=j.maintenance,
             scheduled_start=j.scheduled_start,
             scheduled_end=j.scheduled_end,
             report=ServiceReportRead.from_domain(j.report) if j.report else None,
@@ -379,6 +452,22 @@ class ServiceSlipRead(BaseModel):
     company: CompanyRead | None
     job: JobRead
     technician_name: str | None
+
+
+class PlannedVisit(BaseModel):
+    """The unfinished maintenance job already opened for a device."""
+
+    id: UUID
+    status: JobStatus
+    scheduled_start: datetime | None
+
+
+class MaintenanceItem(BaseModel):
+    """A device whose maintenance is due, with whom to call."""
+
+    device: DeviceRead
+    customer: CustomerRead
+    job: PlannedVisit | None
 
 
 class AssignRequest(RequestModel):

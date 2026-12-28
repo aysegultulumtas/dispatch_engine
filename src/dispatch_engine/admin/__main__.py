@@ -95,6 +95,9 @@ async def _export(phone: str | None, name: str | None) -> None:
 def _describe(records: PersonRecords) -> None:
     for customer in records.customers:
         print(f"customer card: {customer.name} | {customer.phone} | {customer.address}")
+    for device in records.devices:
+        label = " · ".join(filter(None, (device.name, device.serial_number)))
+        print(f"device: {label}")
     for job in records.jobs:
         when = (job.scheduled_start or job.created_at).astimezone(OPERATING_TZ)
         print(f"job {when:%Y-%m-%d} {job.status}: {job.title} | {job.customer_name}")
@@ -128,7 +131,7 @@ async def _erase(phone: str | None, name: str | None, confirmed: bool) -> None:
     print(
         "keep this line with the request (three years at least): "
         f"{now.astimezone(OPERATING_TZ):%Y-%m-%d %H:%M} erased cards: {cards}; "
-        f"jobs: {len(records.jobs)}; notes: {notes}"
+        f"jobs: {len(records.jobs)}; notes: {notes}; devices: {len(records.devices)}"
     )
 
 

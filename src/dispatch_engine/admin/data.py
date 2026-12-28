@@ -22,6 +22,7 @@ from dispatch_engine.infra.orm import (
     AccountRow,
     CompanyRow,
     CustomerRow,
+    DeviceRow,
     JobEventRow,
     JobRow,
     TechnicianRow,
@@ -62,6 +63,7 @@ _PLAIN_NUMBER = re.compile(r"\+?[\d ()-]+")
 @dataclass(frozen=True)
 class PersonRecords:
     customers: list[CustomerRow]
+    devices: list[DeviceRow]  # on those cards
     jobs: list[JobRow]
     events: list[JobEventRow]  # of those jobs
 
@@ -119,8 +121,8 @@ def _lira(kurus: int | None) -> str:
 async def person_records(
     session: AsyncSession, *, phone: str | None, name: str | None
 ) -> PersonRecords:
-    """Every customer card, job and note of the person with this phone number and/or
-    name (both given: both must match)."""
+    """Every customer card, device, job and note of the person with this phone number
+    and/or name (both given: both must match)."""
 
     def matches(row_name: str | None, row_phone: str | None) -> bool:
         if phone is not None and phone_key(row_phone or "") != phone_key(phone):
@@ -133,6 +135,11 @@ async def person_records(
         if matches(c.name, c.phone)
     ]
     cards = {c.id for c in customers}
+    devices = [
+        d
+        for d in (await session.execute(select(DeviceRow).order_by(DeviceRow.created_at))).scalars()
+        if d.customer_id in cards
+    ]
     # Their card's jobs, plus jobs typed without saving a card.
     jobs = [
         j
@@ -146,7 +153,7 @@ async def person_records(
             .order_by(JobEventRow.seq)
         )
     ).scalars()
-    return PersonRecords(customers, jobs, list(events))
+    return PersonRecords(customers, devices, jobs, list(events))
 
 
 async def erase_person(session: AsyncSession, records: PersonRecords) -> None:
@@ -159,11 +166,15 @@ async def erase_person(session: AsyncSession, records: PersonRecords) -> None:
         customer.phone = customer.address = customer.notes = None
         customer.lat = customer.lng = None
         customer.deleted_at = customer.deleted_at or now
+    for device in records.devices:
+        device.name = device.skill  # free text too; the serial number names a household
+        device.serial_number = device.notes = device.next_due_on = None
+        device.deleted_at = device.deleted_at or now
     for job in records.jobs:
         job.title = job.skill  # free text, often with a name in it
         job.customer_name = job.customer_phone = job.address = job.notes = None
         job.lat = job.lng = None  # a home's coordinates identify it
-        job.device = None  # a serial number points to one household
+        job.device = job.device_label = None  # serial numbers point to one household
         if job.work_done is not None:
             job.work_done = ERASED_TEXT  # keeps the report's fee and warranty
     for event in records.events:
@@ -189,9 +200,14 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
         events = list(
             (await session.execute(select(JobEventRow).order_by(JobEventRow.seq))).scalars()
         )
+        devices = list(
+            (await session.execute(select(DeviceRow).order_by(DeviceRow.created_at))).scalars()
+        )
     else:
         customers, jobs, events = person.customers, person.jobs, person.events
+        devices = person.devices
     titles = {j.id: j.title for j in jobs}
+    owners = {c.id: c for c in customers}
 
     files = {
         "musteriler.csv": _csv(
@@ -233,6 +249,8 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 "Garanti",
                 "Ücret (TL)",
                 "Tamamlanma",
+                "Kayıtlı cihaz",
+                "Periyodik bakım",
             ],
             (
                 [
@@ -258,8 +276,41 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     _yes(j.under_warranty),
                     _lira(j.fee_kurus),
                     _moment(j.completed_at),
+                    j.device_label,
+                    _yes(j.maintenance),
                 ]
                 for j in jobs
+            ),
+        ),
+        "cihazlar.csv": _csv(
+            [
+                "Müşteri",
+                "Telefon",
+                "Cihaz",
+                "Seri no",
+                "Beceri",
+                "Garanti bitişi",
+                "Bakım aralığı (ay)",
+                "Son bakım",
+                "Sonraki bakım",
+                "Not",
+                "Silindi",
+            ],
+            (
+                [
+                    owners[d.customer_id].name,
+                    owners[d.customer_id].phone,
+                    d.name,
+                    d.serial_number,
+                    d.skill,
+                    d.warranty_until,
+                    d.interval_months,
+                    d.last_maintenance_on,
+                    d.next_due_on,
+                    d.notes,
+                    _yes(d.deleted_at),
+                ]
+                for d in devices
             ),
         ),
         "is-gecmisi.csv": _csv(

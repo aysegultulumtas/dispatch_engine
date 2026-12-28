@@ -39,6 +39,9 @@ available on request).
   preview that says which rows are left out and why.
 - A printable service slip per visit: the firm's details, the customer, what
   was done, the fee or "under warranty", and places to sign.
+- Customers' appliances (serial number, warranty, maintenance interval) and a
+  list of those due for periodic maintenance, overdue first: call the customer
+  or open the visit from there. Finishing it sets the next date.
 
 ![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
 
@@ -261,10 +264,14 @@ the root so probes never depend on an API version.
 | POST   | `/v1/customers`                 | `{name, phone?, address?, lat?, lng?, notes?}`  |
 | GET    | `/v1/customers`                 | paginated                                       |
 | PUT    | `/v1/customers/{id}`            | a new name or phone also reaches their unfinished jobs that carried the old one |
-| DELETE | `/v1/customers/{id}`            | only with no unfinished job; past jobs stay     |
+| DELETE | `/v1/customers/{id}`            | only with no unfinished job; past jobs stay, their devices go |
+| POST   | `/v1/devices`                   | `{customer_id, name, skill, serial_number?, warranty_until?, interval_months?, last_maintenance_on?, next_due_on?, notes?}`; the next date defaults to last maintenance plus the interval (12 months) |
+| GET    | `/v1/devices`                   | paginated; `?customer_id=` for one customer's   |
+| PUT, DELETE | `/v1/devices/{id}`         | replace or remove; a new name or serial number reaches its unfinished jobs |
+| GET    | `/v1/maintenance`               | devices due by `?by=YYYY-MM-DD` (default: in 30 days), oldest first, with the customer and any visit already opened |
 | POST   | `/v1/technicians/import`, `/v1/customers/import` | a CSV body (at most 1 MB, 5,000 rows, Turkish or English headers); adds the new rows, reports the others by row and column |
 | POST   | `.../import/preview`            | the same report, writing nothing                |
-| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?}` |
+| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?}`; the device must be that customer's |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
 | DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
@@ -302,6 +309,11 @@ violation is `409 {"detail": "<why>", "code": "<rule>"}`. Concurrent
 assignments lock the technician's row, so two dispatchers can never book the
 same hour twice. Times are stored in UTC; shifts are wall-clock times in the
 operating timezone (Europe/Istanbul).
+
+Completing a job marked `maintenance` records that day as the device's last
+maintenance, in the same transaction, and sets the next one an interval later
+(the same day of the month, or the month's last day). A repair visit on the
+same device changes nothing.
 
 ### Authentication and roles
 

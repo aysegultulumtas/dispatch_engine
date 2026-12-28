@@ -10,13 +10,15 @@ transaction behind one lock taken before those (see its lock_writes), so the
 live feed's seq order is commit order.
 """
 
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
 
 from dispatch_engine.domain import (
     Company,
     Customer,
+    Device,
     DispatchRun,
     DispatchRunStatus,
     Job,
@@ -55,8 +57,23 @@ class Repository(Protocol):
         self, limit: int | None = None, after: Keyset | None = None
     ) -> list[Customer]: ...
     async def update_customer(self, customer: Customer) -> None: ...
-    async def delete_customer(self, customer: Customer) -> None: ...  # soft delete
+    async def delete_customer(self, customer: Customer) -> None: ...  # soft, devices too
     async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]: ...
+
+    # Customers' appliances; soft delete, like customers.
+    async def add_device(self, device: Device) -> Device: ...
+    async def get_device(self, device_id: UUID, *, for_update: bool = False) -> Device | None: ...
+    async def list_devices(
+        self,
+        limit: int | None = None,
+        after: Keyset | None = None,
+        customer_id: UUID | None = None,
+    ) -> list[Device]: ...
+    async def update_device(self, device: Device) -> None: ...
+    async def delete_device(self, device: Device) -> None: ...
+    # Due for maintenance on or before `by`, longest overdue first, with the customer.
+    async def list_due_devices(self, by: date, limit: int) -> list[tuple[Device, Customer]]: ...
+    async def list_unfinished_jobs_for_devices(self, device_ids: Sequence[UUID]) -> list[Job]: ...
 
     async def add_job(self, job: Job) -> Job: ...
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None: ...
