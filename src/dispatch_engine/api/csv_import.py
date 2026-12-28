@@ -10,16 +10,18 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, time
 from typing import Any
 from urllib.parse import unquote
+from uuid import UUID
 
 from pydantic import ValidationError
 
-from dispatch_engine.domain import Customer, GeoPoint, Technician
+from dispatch_engine.domain import Customer, Device, GeoPoint, Technician
 
 from .schemas import (
     CustomerCreate,
+    DeviceDetails,
     ImportResult,
     ImportRowError,
     ImportSkippedRow,
@@ -71,6 +73,41 @@ _TECHNICIAN_COLUMNS = {
     "shift_end": ("mesaibitisi", "mesaibitis", "bitis", "shiftend"),
     "location": ("konum", "koordinat", "location"),
 }
+# A device row names its owner (who is already registered) and the appliance. The
+# make, model and "device" cells together are its name, so none of them is dropped.
+_DEVICE_COLUMNS = {
+    "customer": (
+        "musteri",
+        "musteriadi",
+        "adsoyad",
+        "adisoyadi",
+        "ad",
+        "unvan",
+        "name",
+        "customer",
+    ),
+    "surname": ("soyad", "soyadi", "surname"),
+    "phone": ("telefon", "tel", "gsm", "cep", "ceptelefonu", "telefonno", "phone"),
+    "address": ("adres", "address"),
+    "brand": ("marka", "markamodel", "brand"),
+    "model": ("model",),
+    "device": ("cihaz", "cihazadi", "device"),
+    "skill": ("tur", "turu", "cihazturu", "cihaztipi", "tip", "cinsi", "beceri", "type", "skill"),
+    "serial_number": ("serino", "serinumarasi", "serialnumber", "serial"),
+    "last_maintenance_on": ("sonbakim", "sonbakimtarihi", "sonservis", "lastmaintenance"),
+    "next_due_on": ("sonrakibakim", "sonrakibakimtarihi", "gelecekbakim", "nextmaintenance"),
+    "warranty_until": (
+        "garantibitis",
+        "garantibitisi",
+        "garantibitistarihi",
+        "garanti",
+        "warrantyuntil",
+    ),
+    "interval_months": ("periyot", "periyotay", "bakimaraligi", "bakimaraligiay", "intervalmonths"),
+    "notes": ("not", "notlar", "aciklama", "notes"),
+}
+_DEVICE_NAME = ("brand", "model", "device")
+_DATES = ("warranty_until", "last_maintenance_on", "next_due_on")
 
 _MESSAGES = {
     "missing": "a value is required",
@@ -84,6 +121,10 @@ _MESSAGES = {
     "shift_order": "the shift must end after it starts",
     "extra_cells": "more cells than the header has; look for a stray separator",
     "invalid": "this value cannot be used",
+    "invalid_date": "write a date like 15.03.2026",
+    "invalid_interval": "write the months between visits, 1 to 60",
+    "customer_not_found": "no registered customer has this name and phone; add the customer first",
+    "customer_ambiguous": "more than one customer matches; add the address to tell them apart",
 }
 _PYDANTIC_CODES = {
     "missing": "missing",
@@ -230,8 +271,37 @@ def _parse_time(text: str) -> time:
     raise _CellError("invalid_time")
 
 
-def _full_name(cells: Mapping[str, str]) -> str:
-    return " ".join(part for key in ("name", "surname") if (part := cells.get(key)))
+# Day first, as Turkish Excel writes it, or ISO; a midnight time part is dropped.
+_DATE = re.compile(
+    r"^(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2}))"
+    r"(?:[ T]00:00(?::00)?)?$"
+)
+
+
+def _parse_date(text: str) -> date:
+    if match := _DATE.match(text):
+        if match[1]:
+            year, month, day = int(match[1]), int(match[2]), int(match[3])
+        else:
+            day, month, year = int(match[4]), int(match[5]), int(match[6])
+            year += 2000 if year < 100 else 0
+        if 2000 <= year < 2100:
+            try:
+                return date(year, month, day)
+            except ValueError:
+                pass
+    raise _CellError("invalid_date")
+
+
+def _parse_interval(text: str) -> int:
+    if match := re.match(r"^(\d{1,2})(?:\s*ay)?$", text, re.IGNORECASE):
+        if 1 <= int(match[1]) <= 60:
+            return int(match[1])
+    raise _CellError("invalid_interval")
+
+
+def _full_name(cells: Mapping[str, str], first: str = "name") -> str:
+    return " ".join(part for key in (first, "surname") if (part := cells.get(key)))
 
 
 def _schema_problems(exc: ValidationError) -> list[tuple[str | None, str]]:
@@ -376,3 +446,135 @@ def technicians_in(
         ignored_columns=table.ignored,
     )
     return new, result
+
+
+class _Owners:
+    """Finds the one registered customer a device row means, or says why not."""
+
+    def __init__(self, customers: Sequence[Customer]) -> None:
+        self.by_name: dict[str, list[Customer]] = {}
+        self.by_phone: dict[str, list[Customer]] = {}
+        for customer in customers:
+            self.by_name.setdefault(match_key(customer.name), []).append(customer)
+            if customer.phone and (digits := phone_key(customer.phone)):
+                self.by_phone.setdefault(digits, []).append(customer)
+
+    def find(self, name: str, phone: str, address: str) -> Customer | str:
+        """A wrong owner would put the device, and the reminder call, on the wrong
+        person: the name must agree with the phone's, and only a record without a
+        phone is taken on its name alone when the row has one."""
+        who = match_key(name)
+        if digits := phone_key(phone):
+            found = [
+                c for c in self.by_phone.get(digits, []) if match_key(c.name) == who or not who
+            ]
+            found = found or [c for c in self.by_name.get(who, []) if not c.phone]
+        else:
+            found = self.by_name.get(who, [])
+        if len(found) > 1 and address:  # one owner, several places
+            place = match_key(address)
+            found = [c for c in found if match_key(c.address or "") == place] or found
+        if len(found) == 1:
+            return found[0]
+        return "customer_ambiguous" if found else "customer_not_found"
+
+
+def _same_device(a: Device, b: Device) -> bool:
+    """One customer's two rows for one appliance: the serial numbers say so, else,
+    when either has none, the name and the note."""
+    if a.serial_number and b.serial_number:
+        return match_key(a.serial_number) == match_key(b.serial_number)
+    return (match_key(a.name), match_key(a.notes or "")) == (
+        match_key(b.name),
+        match_key(b.notes or ""),
+    )
+
+
+def devices_in(
+    raw: bytes,
+    customers: Sequence[Customer],
+    existing: Sequence[Device],
+    roster: Sequence[str],
+) -> tuple[list[Device], ImportResult]:
+    """The devices to add from a file, and what happened to every other row.
+    `roster` is the technicians' skills: a skill in another case or spacing takes
+    that spelling, and one that no technician has is reported."""
+    table = _read(raw, _DEVICE_COLUMNS, ("skill",))
+    if not {"customer", "phone"} & table.headers.keys():
+        detail = "the file has no column for the customer's name or phone"
+        raise ImportRejected("missing_column", detail)
+    name_column = next((f for f in _DEVICE_NAME if f in table.headers), None)
+    if name_column is None:
+        raise ImportRejected("missing_column", "the file has no column for the device")
+    owner_column = "customer" if "customer" in table.headers else "phone"
+    owners = _Owners(customers)
+    owned: dict[UUID, list[Device]] = {}
+    for device in existing:
+        owned.setdefault(device.customer_id, []).append(device)
+    spellings = {match_key(s): s for s in sorted(d.skill for d in existing)}
+    spellings |= {match_key(s): s for s in sorted(roster)}  # what jobs are matched on
+    new: list[tuple[Device, Customer]] = []
+    skipped: list[ImportSkippedRow] = []
+    errors: list[ImportRowError] = []
+    for row in table.rows:
+        cells = row.cells
+        problems: list[tuple[str | None, str]] = [(None, "extra_cells")] if row.extra else []
+        data: dict[str, Any] = {k: v for k in ("serial_number", "notes") if (v := cells.get(k))}
+        if name := " ".join(v for k in _DEVICE_NAME if (v := cells.get(k))):
+            data["name"] = name
+        if skill := cells.get("skill"):
+            data["skill"] = spellings.setdefault(match_key(skill), skill)
+        for key in _DATES:
+            if value := cells.get(key):
+                try:
+                    data[key] = _parse_date(value)
+                except _CellError as exc:
+                    problems.append((key, exc.code))
+        if value := cells.get("interval_months"):
+            try:
+                data["interval_months"] = _parse_interval(value)
+            except _CellError as exc:
+                problems.append(("interval_months", exc.code))
+        owner: Customer | str | None = None
+        phone = cells.get("phone", "")
+        if re.search(r"\dE\+\d", phone, re.IGNORECASE):
+            problems.append(("phone", "phone_mangled"))
+        elif not (_full_name(cells, "customer") or phone_key(phone)):
+            problems.append((owner_column, "missing"))
+        else:
+            owner = owners.find(_full_name(cells, "customer"), phone, cells.get("address", ""))
+            if isinstance(owner, str):
+                problems.append((owner_column, owner))
+        try:
+            payload = DeviceDetails.model_validate(data)
+        except ValidationError as exc:
+            problems += [
+                (name_column if field == "name" else field, code)
+                for field, code in _schema_problems(exc)
+            ]
+        if problems:
+            errors += _row_errors(table, row, problems)
+            continue
+        assert isinstance(owner, Customer)  # anything else is among the problems
+        device = payload.to_domain(owner.id)
+        device.plan()
+        mine = owned.setdefault(owner.id, [])
+        if any(_same_device(device, other) for other in mine):
+            skipped.append(ImportSkippedRow(row=row.number, name=f"{owner.name}: {device.label}"))
+            continue
+        mine.append(device)
+        new.append((device, owner))
+    known = {match_key(s) for s in roster}
+    result = ImportResult(
+        added=len(new),
+        names=[f"{owner.name}: {device.label}" for device, owner in new[:5]],
+        without_location=0,
+        skipped=skipped,
+        errors=errors,
+        ignored_columns=table.ignored,
+        without_due_date=sum(device.next_due_on is None for device, _ in new),
+        unknown_skills=sorted(
+            {d.skill for d, _ in new if known and match_key(d.skill) not in known}
+        ),
+    )
+    return [device for device, _ in new], result

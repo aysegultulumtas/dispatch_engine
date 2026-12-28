@@ -1,4 +1,5 @@
-"""CSV import: the files Turkish Excel writes, bad rows, re-imports and map links."""
+"""CSV import: the files Turkish Excel writes, bad rows, re-imports, map links and
+whose device each row is."""
 
 from typing import Any
 
@@ -122,6 +123,127 @@ def test_import_needs_a_signed_in_caller(client: TestClient) -> None:
     del client.headers["X-API-Key"]
     assert upload(client, "customers", "Ad\nx\n").status_code == 401
     assert upload(client, "technicians", "Ad\nx\n", preview=True).status_code == 401
+    assert upload(client, "devices", "Ad;Cihaz;Tür\nx;y;z\n").status_code == 401
+
+
+def _owner(client: TestClient, name: str, **fields: str) -> str:
+    created = client.post("/v1/customers", json={"name": name} | fields)
+    return str(created.json()["id"])
+
+
+def _roster(client: TestClient, *skills: str) -> None:
+    body = {"name": "Usta", "max_jobs": 5, "skills": list(skills)}
+    assert client.post("/v1/technicians", json=body).status_code == 201
+
+
+def test_devices_go_to_their_registered_owner_once(client: TestClient) -> None:
+    _roster(client, "kombi", "klima")
+    ayse = _owner(client, "Ayşe Işık", phone="0532 123 45 67")
+    mehmet = _owner(client, "Mehmet Öz")  # no phone on record
+    text = (
+        "Müşteri;Telefon;Marka;Model;Tür;Seri No;Son bakım;Sonraki bakım;Periyot (ay);"
+        "Garanti bitiş;Vergi No\r\n"
+        "Ayşe Işık;+90 532 123 45 67;Vaillant;ecoTEC 24;Kombi;SN-1;15.03.2025;;;01.06.2027;1\r\n"
+        "Mehmet Öz;0544 000 00 00;Daikin;;klima;;;2026-01-20;6 ay;;\r\n"
+    )
+
+    preview = upload(client, "devices", text, encoding="cp1254", preview=True).json()
+    assert (preview["added"], preview["errors"], preview["unknown_skills"]) == (2, [], [])
+    assert preview["names"][0] == "Ayşe Işık: Vaillant ecoTEC 24 · SN-1"
+    assert preview["ignored_columns"] == ["Vergi No"]
+    assert client.get("/v1/devices").json() == []  # a preview writes nothing
+
+    assert upload(client, "devices", text, encoding="cp1254").json()["added"] == 2
+    stored = {d["customer_id"]: d for d in client.get("/v1/devices").json()}
+    boiler, split = stored[ayse], stored[mehmet]
+    assert (boiler["skill"], boiler["last_maintenance_on"]) == ("kombi", "2025-03-15")
+    assert (boiler["next_due_on"], boiler["interval_months"]) == ("2026-03-15", 12)
+    assert boiler["warranty_until"] == "2027-06-01"
+    assert (split["name"], split["next_due_on"], split["interval_months"]) == (
+        "Daikin",
+        "2026-01-20",
+        6,
+    )
+    due = client.get("/v1/maintenance", params={"by": "2026-03-15"}).json()
+    assert [item["customer"]["name"] for item in due] == ["Mehmet Öz", "Ayşe Işık"]
+
+    again = upload(client, "devices", text, encoding="utf-8-sig").json()
+    assert (again["added"], [s["row"] for s in again["skipped"]]) == (0, [2, 3])
+    assert len(client.get("/v1/devices").json()) == 2
+
+
+def test_an_imported_type_is_spelled_as_the_technicians_skill(client: TestClient) -> None:
+    _roster(client, "Kombi")
+    ali = _owner(client, "Ali Kaya")
+    body = {"customer_id": ali, "name": "Eski", "skill": "kombi"}  # typed by hand
+    assert client.post("/v1/devices", json=body).status_code == 201
+
+    assert (
+        upload(client, "devices", "Müşteri;Cihaz;Tür\nAli Kaya;Yeni;KOMBİ\n").json()["added"] == 1
+    )
+
+    skills = {d["name"]: d["skill"] for d in client.get("/v1/devices").json()}
+    assert skills["Yeni"] == "Kombi"
+
+
+def test_a_device_row_that_could_be_the_wrong_persons_is_left_out(client: TestClient) -> None:
+    _roster(client, "kombi")
+    _owner(client, "Ali Kaya", phone="0532 000 00 01")
+    first = _owner(client, "Veli Can", address="A Sokak 1")
+    second = _owner(client, "Veli Can", address="B Sokak 2")
+    text = (
+        "Müşteri,Telefon,Adres,Cihaz,Tür,Son bakım,Periyot\n"
+        "Kimse Yok,,,Kombi,kombi,,\n"
+        "Ayla Kaya,0532 000 00 01,,Kombi,kombi,,\n"  # the phone is Ali's
+        "Veli Can,,,Kombi,kombi,,\n"
+        "Ali Kaya,,,Kombi,kombi,3/15/2026,0\n"
+        "Ali Kaya,,,,,,\n"
+        ",,,Kombi,kombi,,\n"
+        "Ali Kaya,9.05E+11,,Kombi,kombi,,\n"
+        "Veli Can,,b sokak 2,Kombi,Split,,\n"
+    )
+
+    body = upload(client, "devices", text).json()
+
+    assert [(e["row"], e["column"], e["code"]) for e in body["errors"]] == [
+        (2, "Müşteri", "customer_not_found"),
+        (3, "Müşteri", "customer_not_found"),
+        (4, "Müşteri", "customer_ambiguous"),
+        (5, "Son bakım", "invalid_date"),
+        (5, "Periyot", "invalid_interval"),
+        (6, "Cihaz", "missing"),
+        (6, "Tür", "missing"),
+        (7, "Müşteri", "missing"),
+        (8, "Telefon", "phone_mangled"),
+    ]
+    assert (body["added"], body["without_due_date"], body["unknown_skills"]) == (1, 1, ["Split"])
+    owners = [d["customer_id"] for d in client.get("/v1/devices").json()]
+    assert owners == [second] and first != second
+
+
+def test_a_device_already_on_record_is_not_added_again(client: TestClient) -> None:
+    ali = _owner(client, "Ali Kaya")
+    body = {"customer_id": ali, "name": "Bosch kombi", "skill": "kombi"}
+    assert client.post("/v1/devices", json=body).status_code == 201  # no serial number
+    text = (
+        "Müşteri;Cihaz;Tür;Seri No\n"
+        "Ali Kaya;bosch kombi;kombi;SN-9\n"  # the same one, now with its serial
+        "Ali Kaya;Daikin;klima;A1\n"
+        "Ali Kaya;Daikin;klima;A2\n"  # a second unit of the same model
+        "Ali Kaya;Daikin;klima;a-1\n"  # the first again
+    )
+
+    result = upload(client, "devices", text).json()
+
+    assert (result["added"], [s["row"] for s in result["skipped"]]) == (2, [2, 5])
+
+
+@pytest.mark.parametrize(
+    "header", ["Cihaz;Tür", "Müşteri;Tür", "Müşteri;Cihaz"], ids=["owner", "device", "type"]
+)
+def test_a_device_file_without_a_needed_column_is_refused(client: TestClient, header: str) -> None:
+    response = upload(client, "devices", f"{header}\nx;y\n")
+    assert (response.status_code, response.json()["code"]) == (422, "missing_column")
 
 
 @pytest.mark.parametrize(

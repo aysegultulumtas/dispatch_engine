@@ -264,6 +264,8 @@ class ImportResult(BaseModel):
     skipped: list[ImportSkippedRow]  # already registered, or repeated in the file
     errors: list[ImportRowError]
     ignored_columns: list[str]
+    without_due_date: int = 0  # added devices that are on no maintenance list
+    unknown_skills: list[str] = []  # asked for by added devices, held by no technician
 
 
 class JobCreate(RequestModel):

@@ -35,8 +35,8 @@ available on request).
   is refused with the reason, and a job's edits are kept in its history.
 - Saved customers with their job history, and a report of jobs by status,
   technician, skill and customer with a CSV export.
-- The team and the customer list can be loaded from a spreadsheet (CSV), with a
-  preview that says which rows are left out and why.
+- The team, the customer list and the customers' appliances can be loaded from
+  spreadsheets (CSV), with a preview that says which rows are left out and why.
 - A printable service slip per visit: the firm's details, the customer, what
   was done, the fee or "under warranty", and places to sign.
 - Customers' appliances (serial number, warranty, maintenance interval) and a
@@ -270,6 +270,7 @@ the root so probes never depend on an API version.
 | PUT, DELETE | `/v1/devices/{id}`         | replace or remove; a new name or serial number reaches its unfinished jobs |
 | GET    | `/v1/maintenance`               | devices due by `?by=YYYY-MM-DD` (default: in 30 days), oldest first, with the customer and any visit already opened |
 | POST   | `/v1/technicians/import`, `/v1/customers/import` | a CSV body (at most 1 MB, 5,000 rows, Turkish or English headers); adds the new rows, reports the others by row and column |
+| POST   | `/v1/devices/import`            | the same for appliances; a row finds its registered owner by name and phone (and address, for an owner with two), and is left out if none or several fit |
 | POST   | `.../import/preview`            | the same report, writing nothing                |
 | POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?}`; the device must be that customer's |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |

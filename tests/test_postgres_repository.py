@@ -339,6 +339,19 @@ async def test_two_imports_at_once_add_each_customer_once(session: AsyncSession)
     customers = await PostgresRepository(session, actor="test").list_customers()
     assert len(customers) == 20
 
+    owners = "".join(f"Müşteri {i};Kombi;kombi\n" for i in range(20))
+    devices = f"Ad;Cihaz;Tür\n{owners}".encode()
+    async with AsyncClient(
+        transport=transport, base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        responses = await asyncio.gather(
+            client.post("/v1/devices/import", content=devices),
+            client.post("/v1/devices/import", content=devices),
+        )
+
+    assert sorted(r.json()["added"] for r in responses) == [0, 20]
+    assert len(await PostgresRepository(session, actor="test").list_devices()) == 20
+
 
 async def test_account_store_sessions_expire_and_close(session: AsyncSession) -> None:
     store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))

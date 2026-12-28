@@ -4,11 +4,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from dispatch_engine.domain import Device, local_day
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
+from ..csv_import import CSV_BODY, devices_in
 from ..deps import Repository
 from ..pagination import PageParams
 from ..schemas import (
@@ -17,6 +18,7 @@ from ..schemas import (
     DeviceCreate,
     DeviceDetails,
     DeviceRead,
+    ImportResult,
     MaintenanceItem,
     PlannedVisit,
 )
@@ -45,6 +47,33 @@ async def create_device(payload: DeviceCreate, repo: Repository) -> DeviceRead:
     await repo.add_device(device)
     await repo.commit()
     return DeviceRead.from_domain(device)
+
+
+async def _from_file(repo: RepositoryProtocol, raw: bytes) -> tuple[list[Device], ImportResult]:
+    roster = [skill for t in await repo.list_technicians() for skill in t.skills]
+    return devices_in(raw, await repo.list_customers(), await repo.list_devices(), roster)
+
+
+@router.post("/devices/import/preview", openapi_extra=CSV_BODY)
+async def preview_device_import(request: Request, repo: Repository) -> ImportResult:
+    """What importing this CSV file would add. Writes nothing."""
+    _, result = await _from_file(repo, await request.body())
+    return result
+
+
+@router.post("/devices/import", openapi_extra=CSV_BODY)
+async def import_devices(request: Request, repo: Repository) -> ImportResult:
+    """Add a CSV file's devices to their registered customers in one transaction.
+    Bad rows and devices already on record are left out and listed."""
+    raw = await request.body()
+    # Held to the commit: no second import adds the same rows, and no owner is
+    # removed after being matched.
+    await repo.lock_writes()
+    new, result = await _from_file(repo, raw)
+    for device in new:
+        await repo.add_device(device)
+    await repo.commit()
+    return result
 
 
 @router.get("/devices")
