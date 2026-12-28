@@ -85,8 +85,9 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 Oracle only, open the host firewall for HTTP and HTTPS:
 
 ```sh
-sudo iptables -I INPUT 6 -p tcp -m multiport --dports 80,443 -m state --state NEW -j ACCEPT
-sudo iptables -I INPUT 6 -p udp --dport 443 -m state --state NEW -j ACCEPT
+n=$(sudo iptables -L INPUT -n --line-numbers | awk '$2=="REJECT"{print $1; exit}')  # insert above the REJECT rule
+sudo iptables -I INPUT "$n" -p tcp -m multiport --dports 80,443 -m state --state NEW -j ACCEPT
+sudo iptables -I INPUT "$n" -p udp --dport 443 -m state --state NEW -j ACCEPT
 sudo netfilter-persistent save
 ```
 
