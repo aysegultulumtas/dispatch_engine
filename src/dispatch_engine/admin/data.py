@@ -10,7 +10,7 @@ import io
 import re
 import zipfile
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 
 from sqlalchemy import select
@@ -25,6 +25,7 @@ from dispatch_engine.infra.orm import (
     DeviceRow,
     JobEventRow,
     JobRow,
+    PaymentRow,
     TechnicianRow,
 )
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -51,7 +52,11 @@ _EVENT = {
     "edited": "Bilgiler düzenlendi",
     "deleted": "Kaldırıldı",
     "reported": "Servis kaydı",
+    "paid": "Ödeme alındı",
+    "payment_removed": "Ödeme kaydı silindi",
 }
+_METHOD = {"cash": "Nakit", "card": "Kart", "transfer": "Havale/EFT"}
+_PAYMENT_EVENTS = ("paid", "payment_removed")
 _ROLE = {"admin": "Yönetici", "dispatcher": "Planlamacı", "technician": "Teknisyen"}
 
 # A spreadsheet runs a cell that starts with = + - @ as a formula; phone numbers and
@@ -66,6 +71,19 @@ class PersonRecords:
     devices: list[DeviceRow]  # on those cards
     jobs: list[JobRow]
     events: list[JobEventRow]  # of those jobs
+    payments: list[PaymentRow] = field(default_factory=list)  # for those jobs
+
+    def written_notes(self) -> list[JobEventRow]:
+        """History entries holding somebody's words. A payment's note is only its
+        method and amount: the firm's books, which stay."""
+        return [e for e in self.events if e.note is not None and e.kind not in _PAYMENT_EVENTS]
+
+    def owed_kurus(self) -> int:
+        return sum(
+            (j.fee_kurus or 0) - j.paid_kurus
+            for j in self.jobs
+            if j.deleted_at is None and j.status in (JobStatus.ON_SITE, JobStatus.COMPLETED)
+        )
 
     def unfinished(self) -> list[JobRow]:
         return [j for j in self.jobs if j.deleted_at is None and j.status in UNFINISHED_STATUSES]
@@ -118,6 +136,14 @@ def _lira(kurus: int | None) -> str:
     return "" if kurus is None else f"{kurus // 100},{kurus % 100:02d}"
 
 
+def _event_note(event: JobEventRow) -> str | None:
+    """A payment's note is "<method> <kuruş>" (see JobEventKind.PAID)."""
+    if event.kind not in _PAYMENT_EVENTS or not event.note:
+        return event.note
+    method, _, amount = event.note.partition(" ")
+    return f"{_METHOD.get(method, method)} {_lira(int(amount))} TL"
+
+
 async def person_records(
     session: AsyncSession, *, phone: str | None, name: str | None
 ) -> PersonRecords:
@@ -153,7 +179,14 @@ async def person_records(
             .order_by(JobEventRow.seq)
         )
     ).scalars()
-    return PersonRecords(customers, devices, jobs, list(events))
+    payments = (
+        await session.execute(
+            select(PaymentRow)
+            .where(PaymentRow.job_id.in_([j.id for j in jobs]))
+            .order_by(PaymentRow.created_at)
+        )
+    ).scalars()
+    return PersonRecords(customers, devices, jobs, list(events), list(payments))
 
 
 async def erase_person(session: AsyncSession, records: PersonRecords) -> None:
@@ -177,8 +210,10 @@ async def erase_person(session: AsyncSession, records: PersonRecords) -> None:
         job.device = job.device_label = None  # serial numbers point to one household
         if job.work_done is not None:
             job.work_done = ERASED_TEXT  # keeps the report's fee and warranty
-    for event in records.events:
+    for event in records.written_notes():
         event.note = None
+    for payment in records.payments:
+        payment.note = None  # the amounts stay: they are the firm's books
     await session.flush()
 
 
@@ -203,9 +238,12 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
         devices = list(
             (await session.execute(select(DeviceRow).order_by(DeviceRow.created_at))).scalars()
         )
+        payments = list(
+            (await session.execute(select(PaymentRow).order_by(PaymentRow.created_at))).scalars()
+        )
     else:
         customers, jobs, events = person.customers, person.jobs, person.events
-        devices = person.devices
+        devices, payments = person.devices, person.payments
     titles = {j.id: j.title for j in jobs}
     owners = {c.id: c for c in customers}
 
@@ -251,6 +289,7 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 "Tamamlanma",
                 "Kayıtlı cihaz",
                 "Periyodik bakım",
+                "Ödenen (TL)",
             ],
             (
                 [
@@ -278,6 +317,7 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     _moment(j.completed_at),
                     j.device_label,
                     _yes(j.maintenance),
+                    _lira(j.paid_kurus) if j.fee_kurus else "",
                 ]
                 for j in jobs
             ),
@@ -313,6 +353,22 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 for d in devices
             ),
         ),
+        "odemeler.csv": _csv(
+            ["Tarih", "İş no", "İş", "Tutar (TL)", "Yöntem", "Not", "Kaydeden", "Silindi"],
+            (
+                [
+                    p.received_on,
+                    p.job_id,
+                    titles.get(p.job_id),
+                    _lira(p.amount_kurus),
+                    _METHOD.get(p.method, p.method),
+                    p.note,
+                    p.recorded_by,
+                    _yes(p.deleted_at),
+                ]
+                for p in payments
+            ),
+        ),
         "is-gecmisi.csv": _csv(
             [
                 "Tarih",
@@ -334,7 +390,7 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     _STATUS.get(e.from_status, e.from_status),
                     _STATUS.get(e.to_status, e.to_status),
                     names.get(e.technician_id) if e.technician_id else "",
-                    e.note,
+                    _event_note(e),
                     e.actor,
                 ]
                 for e in events

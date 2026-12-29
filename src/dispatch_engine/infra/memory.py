@@ -18,6 +18,7 @@ from dispatch_engine.domain import (
     JobEvent,
     JobEventKind,
     JobStatus,
+    Payment,
     ServiceReport,
     Technician,
 )
@@ -51,6 +52,7 @@ class InMemoryRepository:
         self._job_details: dict[UUID, tuple[object, ...]] = {}  # to spot an edit
         self._job_reports: dict[UUID, ServiceReport | None] = {}  # to spot a new slip
         self._company: Company | None = None
+        self._payments: dict[UUID, Payment] = {}
         self._job_events: list[JobEvent] = []
         self._dispatch_runs: dict[UUID, DispatchRun] = {}
         self._run_updated_at: dict[UUID, datetime] = {}  # mirrors the updated_at column
@@ -175,8 +177,12 @@ class InMemoryRepository:
         limit: int | None = None,
         after: Keyset | None = None,
         day: tuple[datetime, datetime] | None = None,
+        unpaid: bool = False,
     ) -> list[Job]:
         jobs: Iterable[Job] = self._jobs.values()
+        if unpaid:
+            visited = (JobStatus.ON_SITE, JobStatus.COMPLETED)
+            jobs = [j for j in jobs if j.status in visited and j.balance_kurus > 0]
         if day is not None:
             jobs = [
                 j
@@ -221,6 +227,47 @@ class InMemoryRepository:
                 )
             )
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
+
+    async def get_jobs(self, job_ids: Sequence[UUID]) -> list[Job]:
+        return [self._jobs[i] for i in job_ids if i in self._jobs]
+
+    async def add_payment(self, job: Job, payment: Payment) -> None:
+        self._payments[payment.id] = payment
+        self._payment_event(job, payment, JobEventKind.PAID)
+
+    async def get_payment(self, payment_id: UUID) -> Payment | None:
+        return self._payments.get(payment_id)
+
+    async def list_job_payments(self, job_id: UUID) -> list[Payment]:
+        return _page([p for p in self._payments.values() if p.job_id == job_id], None, None)
+
+    async def list_payments(
+        self,
+        since: date,
+        limit: int | None = None,
+        after: Keyset | None = None,
+    ) -> list[Payment]:
+        return _page([p for p in self._payments.values() if p.received_on >= since], limit, after)
+
+    async def delete_payment(self, job: Job, payment: Payment) -> None:
+        del self._payments[payment.id]
+        self._payment_event(job, payment, JobEventKind.PAYMENT_REMOVED)
+
+    def _payment_event(self, job: Job, payment: Payment, kind: JobEventKind) -> None:
+        self._job_events.append(
+            JobEvent(
+                job_id=job.id,
+                kind=kind,
+                from_status=job.status,
+                to_status=job.status,
+                technician_id=job.technician_id,
+                from_technician_id=job.technician_id,
+                scheduled_start=job.scheduled_start,
+                note=f"{payment.method.value} {payment.amount_kurus}",
+                actor=self._actor,
+                seq=len(self._job_events) + 1,
+            )
+        )
 
     async def delete_job(self, job: Job) -> None:
         del self._jobs[job.id]

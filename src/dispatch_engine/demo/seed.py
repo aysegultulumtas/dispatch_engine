@@ -26,8 +26,12 @@ from dispatch_engine.domain import (
     DispatchEngine,
     GeoPoint,
     Job,
+    JobStatus,
     NoAvailableTechnician,
+    Payment,
+    PaymentMethod,
     Priority,
+    ServiceReport,
     Technician,
     TimeWindow,
     add_months,
@@ -246,10 +250,60 @@ def demo_devices(day: date, customers: list[Customer], jobs: list[Job]) -> list[
     return list(devices.values())
 
 
+# Visits of the past two weeks: (days before the demo day, fee, paid, method).
+# Some of the money is still out, so the collections page has work on it.
+HISTORY = (
+    (12, 150_000, 150_000, PaymentMethod.CASH),
+    (9, 85_000, 0, PaymentMethod.CASH),
+    (6, 240_000, 100_000, PaymentMethod.CARD),
+    (4, 120_000, 120_000, PaymentMethod.TRANSFER),
+    (2, 95_000, 0, PaymentMethod.CASH),
+    (1, 180_000, 180_000, PaymentMethod.CARD),
+)
+WORK_DONE = "Fault found and fixed; tested with the customer."
+
+
+def demo_history(
+    day: date, technicians: list[Technician], jobs: list[Job]
+) -> list[tuple[Job, Payment | None]]:
+    """Finished visits of the past days, at the homes of some of the day's
+    customers, each with its fee and whatever has come in of it."""
+    history = []
+    homes = jobs[PREBOOKED : PREBOOKED + len(HISTORY)]
+    work = jobs[PREBOOKED + len(HISTORY) : PREBOOKED + 2 * len(HISTORY)]
+    for n, (past, home, done) in enumerate(zip(HISTORY, homes, work, strict=True)):
+        ago, fee, paid, method = past
+        able = [t for t in technicians if done.skill in t.skills]
+        technician = able[n % len(able)]  # not all of them by the same person
+        visit = Job(
+            title=done.title,
+            skill=done.skill,
+            duration_min=done.duration_min,
+            address=home.address,
+            location=home.location,
+            customer_id=home.customer_id,
+            customer_name=home.customer_name,
+            customer_phone=home.customer_phone,
+        )
+        start = _at(day - timedelta(days=ago), 10)
+        visit.assign_to(technician.id, start)
+        visit.transition_to(JobStatus.COMPLETED)
+        visit.completed_at = start + timedelta(minutes=visit.duration_min)
+        visit.file_report(ServiceReport(work_done=WORK_DONE, fee_kurus=fee))
+        payment = None
+        if paid:
+            visit.record_payment(paid)
+            email = technician_email(technician.name)
+            payment = Payment(visit.id, paid, method, start.date(), recorded_by=email)
+        history.append((visit, payment))
+    return history
+
+
 _WIPE = (
     "DELETE FROM sessions",
     "DELETE FROM users WHERE role <> 'admin'",
     "DELETE FROM job_events",
+    "DELETE FROM payments",
     "DELETE FROM jobs",
     "DELETE FROM devices",
     "DELETE FROM customers",
@@ -269,8 +323,8 @@ DEMO_COMPANY = Company(
 
 
 async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
-    """Wipe all operational data (admins excepted) and load the demo day.
-    Returns (technicians, jobs)."""
+    """Wipe all operational data (admins excepted) and load the demo day, with a
+    few finished visits behind it. Returns (technicians, the day's jobs)."""
     repo = PostgresRepository(session, actor="demo")
     await repo.lock_writes()  # before the wipe takes its row locks
     for statement in _WIPE:
@@ -286,6 +340,10 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
         await repo.add_device(device)
     for job in jobs:
         await repo.add_job(job)
+    for visit, payment in demo_history(day, technicians, jobs):
+        await repo.add_job(visit)
+        if payment:
+            await repo.add_payment(visit, payment)
 
     dispatcher_hash = hash_password(DEMO_DISPATCHER_PASSWORD)
     technician_hash = hash_password(DEMO_TECHNICIAN_PASSWORD)

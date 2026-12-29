@@ -55,6 +55,30 @@ class ChargedUnderWarranty(DomainError):
     code = "charged_under_warranty"
 
 
+class NoFeeToCollect(DomainError):
+    """There is nothing to collect until the service report carries a fee."""
+
+    code = "no_fee"
+
+
+class PaymentExceedsBalance(DomainError):
+    """A payment cannot be more than what is still owed."""
+
+    code = "payment_exceeds_balance"
+
+
+class FeeBelowPaid(DomainError):
+    """A corrected fee cannot be less than what was already collected."""
+
+    code = "fee_below_paid"
+
+
+class JobHasPayments(DomainError):
+    """A job money was collected for cannot be cancelled."""
+
+    code = "job_has_payments"
+
+
 class InvalidTransition(DomainError):
     """Job status change is not allowed from the current state."""
 

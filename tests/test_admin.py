@@ -30,6 +30,8 @@ from dispatch_engine.domain import (
     GeoPoint,
     Job,
     JobStatus,
+    Payment,
+    PaymentMethod,
     ServiceReport,
     Technician,
 )
@@ -108,6 +110,16 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
             )
         )
         await repo.update_job(visit)
+        paid = Payment(
+            visit.id,
+            100_000,
+            PaymentMethod.CASH,
+            AT.date(),
+            "planner@firma.test",
+            note="Ahmet Bey'den elden",
+        )
+        visit.record_payment(paid.amount_kurus)
+        await repo.add_payment(visit, paid)
         await repo.save_company(Company(name="Firma Isı", slip_note="Parça: altı ay."))
         await repo.add_note(visit, "Ahmet Bey evde yoktu, komşusu 0535 000 00 00")
         loose = await repo.add_job(
@@ -154,7 +166,14 @@ async def test_export_holds_everything_stored_and_no_password(
         "hesaplar.csv",
         "firma.csv",
         "cihazlar.csv",
+        "odemeler.csv",
     }
+    money = csv_of(files, "odemeler.csv")
+    assert "2026-12-07;" in money and ";1000,00;Nakit;Ahmet Bey'den elden;" in money
+    assert ";1250,50;Parça" not in money  # fees stay with the jobs
+    assert "Ödeme alındı" in csv_of(files, "is-gecmisi.csv")
+    assert "Nakit 1000,00 TL" in csv_of(files, "is-gecmisi.csv")
+    assert ";1000,00" in csv_of(files, "isler.csv")
     devices = csv_of(files, "cihazlar.csv")
     assert "Ahmet Yılmaz;0532 111 22 33;Salon kliması;AH-9090;kombi;;12;;2026-12-07" in devices
     assert "Salon kliması · AH-9090" in csv_of(files, "isler.csv")
@@ -186,7 +205,13 @@ async def test_one_persons_export_holds_only_theirs(
         records = await person_records(session, phone="+905321112233", name=None)
         files = await export_files(session, records)
 
-    assert set(files) == {"musteriler.csv", "isler.csv", "is-gecmisi.csv", "cihazlar.csv"}
+    assert set(files) == {
+        "musteriler.csv",
+        "isler.csv",
+        "is-gecmisi.csv",
+        "cihazlar.csv",
+        "odemeler.csv",
+    }
     everything = "".join(files.values())
     assert "Ahmet Yılmaz" in everything and "A. Yılmaz" in everything
     assert "Mehmet" not in everything
@@ -211,6 +236,8 @@ async def test_erase_leaves_no_trace_of_one_person(
         assert trace not in left, trace
     assert "4711" not in left  # the device went, the fee stays in the books
     assert ";1250,50;" in left and "Parça: altı ay." in left
+    assert ";1000,00;Nakit;;" in left and "elden" not in left  # the money stays, its note goes
+    assert "Nakit 1000,00 TL" in left  # and so does its line in the history
     assert "komşusu" not in left  # the history note went too
     assert "AH-9090" not in left and "Salon" not in left and "MH-1" in left
     assert "Mehmet Kaya" in left and "dokunma" in left  # nobody else's
@@ -227,6 +254,7 @@ async def test_erase_command_lists_first_and_refuses_unfinished_work(
     printed = capsys.readouterr().out
     assert "Ahmet Yılmaz" in printed and "nothing changed" in printed
     assert "kept three years" in printed  # the visit is recent
+    assert "250.50 TL is still owed" in printed
 
     async with sessions() as session:
         repo = PostgresRepository(session, actor="test")
@@ -248,7 +276,7 @@ async def test_erase_command_erases_and_says_what_to_keep(
 
     printed = capsys.readouterr().out
     assert "device: Salon kliması · AH-9090" in printed
-    assert f"erased cards: {ahmet.id}; jobs: 1; notes: 1; devices: 1" in printed
+    assert f"erased cards: {ahmet.id}; jobs: 1; notes: 1; devices: 1; payments: 1" in printed
 
 
 async def test_nothing_found_is_an_error(sessions: async_sessionmaker[AsyncSession]) -> None:

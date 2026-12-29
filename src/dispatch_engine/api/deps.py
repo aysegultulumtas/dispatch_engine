@@ -25,9 +25,7 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
 def get_repository(
     session: Annotated[AsyncSession, Depends(get_db_session)], principal: CurrentPrincipal
 ) -> RepositoryProtocol:
-    # The audit trail names whoever made the change: a person's email, or the API key.
-    actor = principal.account.email if principal.account else "api-key"
-    return PostgresRepository(session, actor=actor)
+    return PostgresRepository(session, actor=principal.actor)
 
 
 def get_engine(request: Request) -> DispatchEngine:

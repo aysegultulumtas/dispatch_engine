@@ -61,6 +61,11 @@ class Principal:
     def technician_id(self) -> UUID | None:
         return self.account.technician_id if self.account else None
 
+    @property
+    def actor(self) -> str:
+        """Who made a change, as the history names them: a person's email, or the API key."""
+        return self.account.email if self.account else "api-key"
+
 
 def _unauthenticated(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)

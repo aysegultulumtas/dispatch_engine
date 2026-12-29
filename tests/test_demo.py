@@ -8,8 +8,9 @@ from dispatch_engine.demo.seed import (
     default_day,
     demo_customers,
     demo_devices,
+    demo_history,
 )
-from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, booked_by_technician
+from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, JobStatus, booked_by_technician
 
 DAY = date(2026, 12, 7)
 
@@ -93,3 +94,20 @@ def test_the_demo_has_maintenance_both_overdue_and_coming_up() -> None:
     assert linked and all(j.device_label and j.customer_id for j in linked)
     owners = {d.id: d.customer_id for d in devices}
     assert all(owners[j.device_id] == j.customer_id for j in linked)  # type: ignore[index]
+
+
+def test_the_demo_has_past_visits_with_money_in_and_out() -> None:
+    technicians, jobs = build_demo(DAY)
+    customers = {c.id for c in demo_customers(jobs)}
+
+    history = demo_history(DAY, technicians, jobs)
+
+    crew = {t.id: t for t in technicians}
+    for visit, payment in history:
+        assert visit.status is JobStatus.COMPLETED and visit.customer_id in customers
+        assert visit.completed_at is not None and visit.completed_at.date() < DAY
+        assert visit.technician_id is not None
+        assert visit.skill in crew[visit.technician_id].skills
+        assert visit.paid_kurus == (payment.amount_kurus if payment else 0)
+    owed = [visit.balance_kurus for visit, _ in history]
+    assert 0 in owed and any(owed)  # some settled, some still to collect

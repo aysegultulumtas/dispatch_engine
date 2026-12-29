@@ -101,7 +101,8 @@ def _describe(records: PersonRecords) -> None:
     for job in records.jobs:
         when = (job.scheduled_start or job.created_at).astimezone(OPERATING_TZ)
         print(f"job {when:%Y-%m-%d} {job.status}: {job.title} | {job.customer_name}")
-    print(f"notes in the job history: {sum(e.note is not None for e in records.events)}")
+    print(f"notes in the job history: {len(records.written_notes())}")
+    print(f"payments on those jobs: {len(records.payments)}")
 
 
 async def _erase(phone: str | None, name: str | None, confirmed: bool) -> None:
@@ -121,17 +122,22 @@ async def _erase(phone: str | None, name: str | None, confirmed: bool) -> None:
                 "records must be kept three years (Satış Sonrası Hizmetler Yönetmeliği art. 16): "
                 "erase only if the firm keeps them elsewhere."
             )
+        if owed := records.owed_kurus():
+            print(
+                f"WARNING: {owed / 100:.2f} TL is still owed. After erasing, who owes it is gone."
+            )
         if not confirmed:
             print("nothing changed; run again with --yes to erase")
             return
         cards = ", ".join(str(c.id) for c in records.customers) or "none"
-        notes = sum(e.note is not None for e in records.events)
+        notes = len(records.written_notes())
         await erase_person(session, records)
         await session.commit()
     print(
         "keep this line with the request (three years at least): "
         f"{now.astimezone(OPERATING_TZ):%Y-%m-%d %H:%M} erased cards: {cards}; "
-        f"jobs: {len(records.jobs)}; notes: {notes}; devices: {len(records.devices)}"
+        f"jobs: {len(records.jobs)}; notes: {notes}; devices: {len(records.devices)}; "
+        f"payments: {len(records.payments)}"
     )
 
 

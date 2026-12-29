@@ -30,6 +30,8 @@ from dispatch_engine.domain import (
     JobEvent,
     JobEventKind,
     JobStatus,
+    Payment,
+    PaymentMethod,
     Priority,
     RunReport,
     ServiceReport,
@@ -46,6 +48,7 @@ from .orm import (
     DispatchRunRow,
     JobEventRow,
     JobRow,
+    PaymentRow,
     TechnicianRow,
 )
 from .repository import Keyset
@@ -159,6 +162,20 @@ def _job_to_domain(row: JobRow) -> Job:
         if row.work_done is not None
         else None,
         completed_at=row.completed_at,
+        paid_kurus=row.paid_kurus,
+        created_at=row.created_at,
+    )
+
+
+def _payment_to_domain(row: PaymentRow) -> Payment:
+    return Payment(
+        id=row.id,
+        job_id=row.job_id,
+        amount_kurus=row.amount_kurus,
+        method=PaymentMethod(row.method),
+        received_on=row.received_on,
+        note=row.note,
+        recorded_by=row.recorded_by,
         created_at=row.created_at,
     )
 
@@ -188,6 +205,7 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.under_warranty = job.report.under_warranty if job.report else False
     row.fee_kurus = job.report.fee_kurus if job.report else None
     row.completed_at = job.completed_at
+    row.paid_kurus = job.paid_kurus
 
 
 def _write_technician(row: TechnicianRow, technician: Technician) -> None:
@@ -311,6 +329,10 @@ def _devices() -> Select[tuple[DeviceRow]]:
 
 def _jobs() -> Select[tuple[JobRow]]:
     return select(JobRow).where(JobRow.deleted_at.is_(None))
+
+
+def _payments() -> Select[tuple[PaymentRow]]:
+    return select(PaymentRow).where(PaymentRow.deleted_at.is_(None))
 
 
 class PostgresRepository:
@@ -542,8 +564,14 @@ class PostgresRepository:
         limit: int | None = None,
         after: Keyset | None = None,
         day: tuple[datetime, datetime] | None = None,
+        unpaid: bool = False,
     ) -> list[Job]:
         stmt = _jobs().order_by(JobRow.created_at, JobRow.id)
+        if unpaid:  # the rule of Job.balance_kurus, visits only
+            stmt = stmt.where(
+                JobRow.status.in_([JobStatus.ON_SITE.value, JobStatus.COMPLETED.value]),
+                JobRow.fee_kurus > JobRow.paid_kurus,
+            )
         if day is not None:
             stmt = stmt.where(
                 or_(
@@ -601,6 +629,77 @@ class PostgresRepository:
                 )
             )
         _write_job(row, job)
+
+    async def get_jobs(self, job_ids: Sequence[UUID]) -> list[Job]:
+        stmt = _jobs().where(JobRow.id.in_(job_ids))
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_job_to_domain(row) for row in rows]
+
+    async def add_payment(self, job: Job, payment: Payment) -> None:
+        await self.update_job(job)  # the new total; takes the write lock first
+        row = PaymentRow(
+            id=payment.id,
+            job_id=job.id,
+            amount_kurus=payment.amount_kurus,
+            method=payment.method.value,
+            received_on=payment.received_on,
+            note=payment.note,
+            recorded_by=payment.recorded_by,
+            created_at=payment.created_at,
+        )
+        self._session.add(row)
+        self._payment_event(job, payment, JobEventKind.PAID)
+        await self._session.flush()
+
+    async def get_payment(self, payment_id: UUID) -> Payment | None:
+        stmt = _payments().where(PaymentRow.id == payment_id)
+        row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
+        return _payment_to_domain(row) if row else None
+
+    async def list_job_payments(self, job_id: UUID) -> list[Payment]:
+        stmt = _payments().where(PaymentRow.job_id == job_id)
+        stmt = stmt.order_by(PaymentRow.created_at, PaymentRow.id)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_payment_to_domain(row) for row in rows]
+
+    async def list_payments(
+        self,
+        since: date,
+        limit: int | None = None,
+        after: Keyset | None = None,
+    ) -> list[Payment]:
+        stmt = _payments().where(PaymentRow.received_on >= since)
+        stmt = stmt.order_by(PaymentRow.created_at, PaymentRow.id)
+        if after is not None:
+            stmt = stmt.where(tuple_(PaymentRow.created_at, PaymentRow.id) > after)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_payment_to_domain(row) for row in rows]
+
+    async def delete_payment(self, job: Job, payment: Payment) -> None:
+        await self.update_job(job)
+        row = await self._session.get(PaymentRow, payment.id)
+        if row is None:
+            raise ValueError(f"payment {payment.id} not found")
+        row.deleted_at = datetime.now(UTC)
+        self._payment_event(job, payment, JobEventKind.PAYMENT_REMOVED)
+
+    def _payment_event(self, job: Job, payment: Payment, kind: JobEventKind) -> None:
+        self._session.add(
+            JobEventRow(
+                job_id=job.id,
+                kind=kind.value,
+                from_status=job.status.value,
+                to_status=job.status.value,
+                technician_id=job.technician_id,
+                from_technician_id=job.technician_id,
+                scheduled_start=job.scheduled_start,
+                note=f"{payment.method.value} {payment.amount_kurus}",
+                actor=self._actor,
+                created_at=datetime.now(UTC),
+            )
+        )
 
     async def delete_job(self, job: Job) -> None:
         await self.lock_writes()

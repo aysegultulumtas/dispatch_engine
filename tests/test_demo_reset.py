@@ -6,7 +6,7 @@ compose up -d postgres), same skip/CI policy as test_postgres_repository.py.
 
 import os
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
@@ -99,7 +99,11 @@ async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: Asy
 
     reloaded = await demo_loaded_at(session)
     assert first is not None and reloaded is not None and reloaded > first
-    assert len(await PostgresRepository(session, actor="test").list_technicians()) == 8
+    repo = PostgresRepository(session, actor="test")
+    assert len(await repo.list_technicians()) == 8
+    # One load's worth of past visits, not two: the reset wiped the payments too.
+    assert len(await repo.list_payments(date(2000, 1, 1))) == 4
+    assert len(await repo.list_jobs(unpaid=True)) == 3
 
 
 async def test_command_line_reset_refuses_real_data(

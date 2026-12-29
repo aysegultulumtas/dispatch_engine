@@ -46,6 +46,10 @@ a switch in the header.
 - Customers' appliances (serial number, warranty, maintenance interval) and a
   list of those due for periodic maintenance, overdue first: call the customer
   or open the visit from there. Finishing it sets the next date.
+- Collections: what each visit cost, what has been paid and what is still owed,
+  longest waiting first, and the money received in the last 30 days by cash,
+  card or bank transfer. Part payments are fine; more than is owed is refused.
+  A mistaken entry is removed and stays in the job's history.
 
 ![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
 
@@ -58,7 +62,8 @@ a switch in the header.
 - Navigation to the address, a call button and notes. The page can be added to
   the phone's home screen.
 - On site, the service report (work done, device, fee or warranty) is filled in
-  on the phone and ends up on the slip.
+  on the phone and ends up on the slip, and the money taken at the door is
+  recorded there.
 
 <p>
   <img src="docs/images/run.png" alt="Optimizer run: booked jobs with the drive to each, compared with one-at-a-time dispatch" width="66%">
@@ -282,7 +287,7 @@ the root so probes never depend on an API version.
 | POST   | `/v1/devices/import`            | the same for appliances; a row finds its registered owner by name and phone (and address, for an owner with two), and is left out if none or several fit |
 | POST   | `.../import/preview`            | the same report, writing nothing                |
 | POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?}`; the device must be that customer's |
-| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings |
+| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings, `?unpaid=true` the visits with money still owed |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
 | DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
 | GET    | `/v1/jobs/{id}/events`          | audit trail: status and schedule changes + actor |
@@ -294,6 +299,10 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/notes`           | `{text}`; a note on the job's record, by its technician or a dispatcher |
 | PUT    | `/v1/jobs/{id}/report`          | `{work_done, device?, under_warranty?, fee_kurus?}`; once the technician is on site, by them or a dispatcher; no fee under warranty |
 | GET    | `/v1/jobs/{id}/slip`            | the job with the firm's details and the technician's name, to print |
+| POST   | `/v1/jobs/{id}/payments`        | `{amount_kurus, method: cash\|card\|transfer, received_on?, note?}`; at most what is still owed, by the job's technician or a dispatcher (only a dispatcher may date it back) |
+| GET    | `/v1/jobs/{id}/payments`        | what has been paid for the visit, oldest first |
+| DELETE | `/v1/jobs/{id}/payments/{payment_id}` | a mistaken entry (dispatchers); the history keeps it |
+| GET    | `/v1/payments`                  | everything collected since `?since=YYYY-MM-DD` (default: the last 30 days), with the job and customer, paginated (dispatchers) |
 | GET, PUT | `/v1/company`                 | `{name, address?, phone?, email?, slip_note?}`; who the slips are issued by, and the terms printed under them (dispatchers) |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs`             | recent runs, newest first                       |
@@ -424,7 +433,8 @@ already pauses batch dispatch, does not take the whole API with it.
 ### Audit trail
 
 Every job's creation, status change (`pending→assigned`, `assigned→completed`),
-reschedule and note is appended to `job_events` with the actor that caused it:
+reschedule, note, service report and payment is appended to `job_events` with the
+actor that caused it:
 the signed-in person's email, `api-key` for the machine key, or
 `worker:<run_id>` for a batch run. `GET /v1/jobs/{id}/events` returns them
 oldest first. Rows are never updated or deleted. Removing a job or a technician
@@ -511,7 +521,8 @@ This is a pilot-sized product: one company, one city, a small crew.
 
 Deliberately out of scope for the pilot:
 
-- multi-tenancy, billing and payments
+- multi-tenancy, subscription billing, online card payments and e-invoices
+  (payments taken are recorded, not processed)
 - SMS or email notifications to customers, a customer portal
 - offline mode, photos and signatures, a native mobile app
 - inventory and parts

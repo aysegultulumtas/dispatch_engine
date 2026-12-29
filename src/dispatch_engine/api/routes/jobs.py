@@ -94,9 +94,13 @@ async def list_jobs(
         Day | None,
         Query(description="only pending jobs and jobs scheduled that day (operating timezone)"),
     ] = None,
+    unpaid: Annotated[bool, Query(description="only visits with a fee not yet fully paid")] = False,
 ) -> list[JobRead]:
     jobs = await repo.list_jobs(
-        limit=page.fetch_limit, after=page.after, day=day_bounds(day) if day else None
+        limit=page.fetch_limit,
+        after=page.after,
+        day=day_bounds(day) if day else None,
+        unpaid=unpaid,
     )
     return [JobRead.from_domain(j) for j in page.apply(jobs, response)]
 

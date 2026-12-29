@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import ASGITransport, AsyncClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -32,6 +33,8 @@ from dispatch_engine.domain import (
     Job,
     JobEventKind,
     JobStatus,
+    Payment,
+    PaymentMethod,
     Priority,
     RunReport,
     ServiceReport,
@@ -50,6 +53,7 @@ from dispatch_engine.infra.accounts import (
 )
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
+from dispatch_engine.infra.orm import JobRow
 from dispatch_engine.infra.postgres import PostgresRepository
 
 TEST_DATABASE_URL = os.environ.get(
@@ -683,3 +687,87 @@ async def test_devices_are_listed_when_due_and_go_with_their_customer(
 
     assert await repo.list_devices() == []
     assert await repo.list_due_devices(DAY, limit=10) == []
+
+
+async def _visit_with_fee(repo: PostgresRepository, fee_kurus: int) -> Job:
+    """A finished visit, stored, with nothing collected for it yet."""
+    tech = await repo.add_technician(Technician(name="Ada", max_jobs=5, skills=frozenset({"x"})))
+    job = Job(title="Kombi", skill="x", customer_name="Zeynep")
+    job.assign_to(tech.id, at(9))
+    job.transition_to(JobStatus.COMPLETED)
+    job.file_report(ServiceReport(work_done="Done", fee_kurus=fee_kurus))
+    await repo.add_job(job)
+    await repo.commit()
+    return job
+
+
+async def test_payments_are_stored_with_the_total_and_the_history(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="planner")
+    job = await _visit_with_fee(repo, 1000)
+
+    cash = Payment(job.id, 400, PaymentMethod.CASH, DAY, "planner")
+    card = Payment(job.id, 600, PaymentMethod.CARD, DAY - timedelta(days=40), "planner", note="x")
+    for payment in (cash, card):
+        job.record_payment(payment.amount_kurus)
+        await repo.add_payment(job, payment)
+    await repo.commit()
+
+    stored = await repo.get_job(job.id)
+    assert stored is not None and (stored.paid_kurus, stored.balance_kurus) == (1000, 0)
+    assert await repo.list_job_payments(job.id) == [cash, card]
+    assert await repo.list_payments(DAY) == [cash]
+    assert [j.id for j in await repo.get_jobs([job.id])] == [job.id]
+    assert await repo.list_jobs(unpaid=True) == []
+
+    job.remove_payment(card)
+    await repo.delete_payment(job, card)
+    await repo.commit()
+
+    assert await repo.list_job_payments(job.id) == [cash]
+    assert await repo.get_payment(card.id) is None
+    assert [j.id for j in await repo.list_jobs(unpaid=True)] == [job.id]
+    events = await repo.list_job_events(job.id)
+    assert [(e.kind, e.note) for e in events[1:]] == [
+        (JobEventKind.PAID, "cash 400"),
+        (JobEventKind.PAID, "card 600"),
+        (JobEventKind.PAYMENT_REMOVED, "card 600"),
+    ]
+
+
+async def test_the_database_refuses_more_money_than_the_fee(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    job = await _visit_with_fee(repo, 1000)
+
+    row = await session.get(JobRow, job.id)
+    assert row is not None
+    row.paid_kurus = 1001
+    with pytest.raises(IntegrityError, match="paid_within_fee"):
+        await session.commit()
+
+
+async def test_two_collections_at_once_take_the_money_once(session: AsyncSession) -> None:
+    """The technician at the door and the planner at the desk record the same
+    cash at the same moment. Without the row lock both would read "nothing paid
+    yet" and both would succeed, leaving two payments for one fee."""
+    repo = PostgresRepository(session, actor="test")
+    job = await _visit_with_fee(repo, 1000)
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    body = {"amount_kurus": 1000, "method": "cash"}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        responses = await asyncio.gather(
+            client.post(f"/v1/jobs/{job.id}/payments", json=body),
+            client.post(f"/v1/jobs/{job.id}/payments", json=body),
+        )
+
+    assert sorted(r.status_code for r in responses) == [201, 409]
+    assert len(await PostgresRepository(session, actor="test").list_job_payments(job.id)) == 1

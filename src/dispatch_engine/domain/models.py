@@ -14,8 +14,12 @@ from .exceptions import (
     ChargedUnderWarranty,
     CustomerHasOpenJobs,
     DeviceNotOfCustomer,
+    FeeBelowPaid,
     HasBookedWork,
     InvalidTransition,
+    JobHasPayments,
+    NoFeeToCollect,
+    PaymentExceedsBalance,
     ScheduleConflict,
     SkillMismatch,
     TechnicianUnavailable,
@@ -99,6 +103,30 @@ class ServiceReport:
             raise ChargedUnderWarranty("a repair under warranty is free of charge")
 
 
+class PaymentMethod(StrEnum):
+    CASH = "cash"
+    CARD = "card"
+    TRANSFER = "transfer"  # bank transfer (havale / EFT)
+
+
+@dataclass
+class Payment:
+    """Money received for a visit. A mistake is removed (and logged), never edited."""
+
+    job_id: UUID
+    amount_kurus: int
+    method: PaymentMethod
+    received_on: date
+    recorded_by: str  # who took or entered it, as in the job history
+    note: str | None = None
+    id: UUID = field(default_factory=uuid4)
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        if self.amount_kurus <= 0:
+            raise ValueError("a payment is more than zero")
+
+
 @dataclass
 class Company:
     """The firm this installation belongs to, as it signs its service slips."""
@@ -140,6 +168,7 @@ class Job:
     scheduled_start: datetime | None = None
     report: ServiceReport | None = None  # filed on site or after (see file_report)
     completed_at: datetime | None = None
+    paid_kurus: int = 0  # the sum of its payments
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:
@@ -157,6 +186,12 @@ class Job:
     @property
     def is_open(self) -> bool:
         return self.status in OPEN_STATUSES
+
+    @property
+    def balance_kurus(self) -> int:
+        """Still to be collected: the report's fee less what has been paid."""
+        fee = self.report.fee_kurus if self.report else None
+        return (fee or 0) - self.paid_kurus
 
     def details(self) -> tuple[object, ...]:
         """What a dispatcher may edit: everything that is not the booking itself."""
@@ -243,6 +278,8 @@ class Job:
     def transition_to(self, target: JobStatus) -> None:
         if target not in _TRANSITIONS.get(self.status, frozenset()):
             raise InvalidTransition(f"job {self.id} is {self.status}, cannot move to {target}")
+        if target is JobStatus.CANCELLED and self.paid_kurus:
+            raise JobHasPayments("remove the recorded payments before cancelling")
         self.status = target
         if target is JobStatus.COMPLETED:
             self.completed_at = datetime.now(UTC)
@@ -251,7 +288,21 @@ class Job:
         """Record or correct what the visit did; there has to have been a visit."""
         if self.status not in (JobStatus.ON_SITE, JobStatus.COMPLETED):
             raise InvalidTransition(f"job {self.id} is {self.status}, there is no visit to report")
+        if (report.fee_kurus or 0) < self.paid_kurus:
+            raise FeeBelowPaid("the fee cannot be less than what was already collected")
         self.report = report
+
+    def record_payment(self, amount_kurus: int) -> None:
+        if self.status not in (JobStatus.ON_SITE, JobStatus.COMPLETED):
+            raise InvalidTransition(f"job {self.id} is {self.status}, there is no visit to pay for")
+        if not (self.report and self.report.fee_kurus):
+            raise NoFeeToCollect("write the fee in the service report first")
+        if amount_kurus > self.balance_kurus:
+            raise PaymentExceedsBalance("that is more than is still owed")
+        self.paid_kurus += amount_kurus
+
+    def remove_payment(self, payment: Payment) -> None:
+        self.paid_kurus -= payment.amount_kurus
 
     def complete(self) -> None:
         self.transition_to(JobStatus.COMPLETED)
@@ -359,6 +410,8 @@ class JobEventKind(StrEnum):
     EDITED = "edited"  # details changed; status and booking unchanged
     REPORTED = "reported"  # the service slip was filled in or corrected
     DELETED = "deleted"  # removed from the board; the row and its history stay
+    PAID = "paid"  # a payment was recorded; note is "<method> <kuruş>"
+    PAYMENT_REMOVED = "payment_removed"  # and one taken back, same note
 
 
 @dataclass

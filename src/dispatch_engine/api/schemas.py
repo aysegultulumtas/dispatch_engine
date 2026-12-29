@@ -25,6 +25,8 @@ from dispatch_engine.domain import (
     JobEvent,
     JobEventKind,
     JobStatus,
+    Payment,
+    PaymentMethod,
     Priority,
     RunReport,
     ServiceReport,
@@ -356,6 +358,42 @@ class ServiceReportRead(BaseModel):
         )
 
 
+class PaymentCreate(RequestModel):
+    amount_kurus: Annotated[int, Field(gt=0, le=100_000_000)]
+    method: PaymentMethod
+    received_on: Day | None = None  # empty: today; the office may date it back
+    note: Annotated[str, Field(max_length=300)] | None = None
+
+
+class PaymentRead(BaseModel):
+    id: UUID
+    job_id: UUID
+    amount_kurus: int
+    method: PaymentMethod
+    received_on: date
+    note: str | None
+    recorded_by: str
+    created_at: datetime
+
+    @classmethod
+    def from_domain(cls, p: Payment) -> "PaymentRead":
+        return cls(
+            id=p.id,
+            job_id=p.job_id,
+            amount_kurus=p.amount_kurus,
+            method=p.method,
+            received_on=p.received_on,
+            note=p.note,
+            recorded_by=p.recorded_by,
+            created_at=p.created_at,
+        )
+
+
+class CollectedPayment(PaymentRead):
+    job_title: str
+    customer_name: str | None
+
+
 class CompanyWrite(RequestModel):
     name: NonEmptyStr
     address: Annotated[str, Field(max_length=200)] | None = None
@@ -415,6 +453,7 @@ class JobRead(BaseModel):
     scheduled_end: datetime | None
     report: ServiceReportRead | None
     completed_at: datetime | None
+    paid_kurus: int  # collected so far; the rest of report.fee_kurus is owed
     created_at: datetime
 
     @classmethod
@@ -443,6 +482,7 @@ class JobRead(BaseModel):
             scheduled_end=j.scheduled_end,
             report=ServiceReportRead.from_domain(j.report) if j.report else None,
             completed_at=j.completed_at,
+            paid_kurus=j.paid_kurus,
             created_at=j.created_at,
         )
 

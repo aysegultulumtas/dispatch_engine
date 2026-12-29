@@ -100,6 +100,10 @@ class JobRow(TimestampedRow, Base):
         ),
         CheckConstraint("duration_min > 0", name="duration_positive"),
         CheckConstraint("fee_kurus IS NULL OR fee_kurus >= 0", name="fee_not_negative"),
+        # Never more collected than is charged, whatever writes the row.
+        CheckConstraint(
+            "paid_kurus >= 0 AND paid_kurus <= COALESCE(fee_kurus, 0)", name="paid_within_fee"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -128,6 +132,7 @@ class JobRow(TimestampedRow, Base):
     under_warranty: Mapped[bool] = mapped_column(server_default=text("false"))
     fee_kurus: Mapped[int | None]
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_kurus: Mapped[int] = mapped_column(server_default=text("0"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     technician: Mapped[TechnicianRow | None] = relationship(back_populates="jobs")
@@ -145,6 +150,23 @@ class CompanyRow(Base):
     phone: Mapped[str | None] = mapped_column(String(30))
     email: Mapped[str | None] = mapped_column(String(254))
     slip_note: Mapped[str | None] = mapped_column(String(1500))
+
+
+class PaymentRow(TimestampedRow, Base):
+    __tablename__ = "payments"
+    __table_args__ = (
+        CheckConstraint("amount_kurus > 0", name="amount_positive"),
+        CheckConstraint("method IN ('cash', 'card', 'transfer')", name="method_known"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id"), index=True)
+    amount_kurus: Mapped[int]
+    method: Mapped[str] = mapped_column(String(10))
+    received_on: Mapped[date] = mapped_column(Date, index=True)
+    note: Mapped[str | None] = mapped_column(String(300))
+    recorded_by: Mapped[str] = mapped_column(String(100))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class JobEventRow(Base):
