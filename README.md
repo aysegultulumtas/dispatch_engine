@@ -18,6 +18,9 @@ available on request).
 
 ## What it does
 
+The web app is in English or Turkish: it follows the browser's language and has
+a switch in the header.
+
 **For the dispatcher**
 
 - A queue of waiting jobs, most urgent first, coloured when an arrival window
@@ -32,7 +35,8 @@ available on request).
   up without a reload.
 - Jobs, technicians and customers can be added, edited and removed. A change
   that would break a booked job (a skill it needs, a shift it no longer fits)
-  is refused with the reason, and a job's edits are kept in its history.
+  is refused with the reason, and a job's edits are kept in its history. A place
+  is set by clicking the map, or by pasting coordinates or a map link.
 - Saved customers with their job history, and a report of jobs by status,
   technician, skill and customer with a CSV export.
 - The team, the customer list and the customers' appliances can be loaded from
@@ -44,6 +48,8 @@ available on request).
   or open the visit from there. Finishing it sets the next date.
 
 ![Map view: job dots and technician bases across Istanbul](docs/images/map.jpg)
+
+![Maintenance list: appliances due for service, overdue first, each with a button to open the visit](docs/images/maintenance.png)
 
 **For the technician**
 
@@ -137,7 +143,7 @@ the business rules import neither the web framework nor the database:
 domain/   jobs, technicians, scheduling rules, optimizer, explanations   (plain Python + OR-Tools)
 api/      routes, schemas, sign-in and roles, idempotency, rate limits, live feeds
 infra/    PostgreSQL repositories (SQLAlchemy 2.0 async, Alembic), Redis queue and buckets
-worker/   batch dispatch runs, hourly maintenance sweep, daily demo reset
+worker/   batch dispatch runs, hourly maintenance sweep, twice-daily demo reset
 ```
 
 ### Technical decisions
@@ -167,14 +173,16 @@ worker/   batch dispatch runs, hourly maintenance sweep, daily demo reset
 
 ## Quality
 
-- **Backend:** 231 tests, run in CI against real PostgreSQL and Redis
+- **Backend:** more than 300 tests, run in CI against real PostgreSQL and Redis
   (concurrency, sessions, idempotency, optimizer invariants on random
   scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
 - **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
-  against this backend: drag-and-drop booking, a rejected move, an
-  optimizer run, and the technician flow on a phone-sized screen.
-- **Accessibility:** Lighthouse scores 100 on the board, runs, sign-in and
-  technician screens. Every drag-and-drop action has a keyboard alternative.
+  against this backend: drag-and-drop booking, a rejected move, an optimizer
+  run, the technician flow on a phone-sized screen, sign-ins, CSV import,
+  maintenance and reports.
+- **Accessibility:** Lighthouse scored 100 on the board, runs, sign-in and
+  technician screens (December 2026). Every drag-and-drop action has a keyboard
+  alternative.
 
 ## Try it locally
 
@@ -242,11 +250,12 @@ required.
 
 One small server runs everything with Docker Compose: `docker-compose.prod.yml`
 on top of the development file adds the UI and Caddy (HTTPS, one origin for the
-UI and the API) and publishes nothing but ports 80/443. Every commit on `main`
-that passes CI, in either repository, is deployed by GitHub Actions over an SSH
-key the server restricts to one script, which checks out exactly the tested
-commit and never an older one. Step by step, from an Oracle Cloud Always Free
-instance to teardown: [docs/deploy.md](docs/deploy.md).
+UI and the API) and publishes nothing but ports 80/443. For every commit on
+`main` that passes CI, in either repository, GitHub Actions builds the image,
+pushes it to ghcr.io (the server is too small to build it) and deploys it over
+an SSH key restricted to one script. The script pins the tested commit's image,
+and never moves this repository back to an older one. Step by step, from an
+Oracle Cloud Always Free instance to teardown: [docs/deploy.md](docs/deploy.md).
 
 ## API reference
 
@@ -367,8 +376,8 @@ after 24 hours.
 
 ### Pagination
 
-`GET /v1/technicians` and `GET /v1/jobs` are keyset-paginated on `(created_at, id)`:
-`?limit=` (default 50, max 200) and `?cursor=`. The body stays a plain array;
+The technician, job, customer and device lists are keyset-paginated on
+`(created_at, id)`: `?limit=` (default 50, max 200) and `?cursor=`. The body stays a plain array;
 when there is another page the response carries an `X-Next-Cursor` header —
 pass it back as `?cursor=`. A cursor that does not decode → `422`.
 
