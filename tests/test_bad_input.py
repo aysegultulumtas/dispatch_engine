@@ -118,6 +118,23 @@ def test_a_cursor_that_was_not_issued_here(client: TestClient) -> None:
         assert client.get(f"/v1/jobs?cursor={cursor}").status_code == 422
 
 
+@pytest.mark.parametrize(
+    ("url", "position"),
+    [
+        ("/v1/customers", "a\x00|00000000-0000-0000-0000-000000000000"),
+        ("/v1/customers", "Ayşe"),
+        ("/v1/maintenance", "soon|00000000-0000-0000-0000-000000000000"),
+        ("/v1/payments", "2026-12-01|00000000-0000-0000-0000-000000000000"),
+        ("/v1/payments", "2026-12-01|0001-01-01T00:00:00+00:00|" + "0" * 32),
+    ],
+)
+def test_a_position_that_does_not_fit_its_list(client: TestClient, url: str, position: str) -> None:
+    import base64
+
+    cursor = base64.urlsafe_b64encode(position.encode()).decode()
+    assert client.get(url, params={"cursor": cursor}).status_code == 422
+
+
 def test_a_stream_position_the_database_cannot_hold_is_refused(client: TestClient) -> None:
     assert client.get(f"/v1/events/stream?after={2**63}").status_code == 422
 

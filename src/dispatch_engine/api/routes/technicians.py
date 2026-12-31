@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from dispatch_engine.domain import Job, Technician
+from dispatch_engine.domain import OPEN_STATUSES, Job, Technician
 from dispatch_engine.infra.accounts import (
     AccountStore,
     EmailTaken,
@@ -10,6 +10,7 @@ from dispatch_engine.infra.accounts import (
     is_shared_demo,
 )
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
+from dispatch_engine.infra.repository import by_created
 
 from ..csv_import import CSV_BODY, technicians_in
 from ..deps import Repository
@@ -45,8 +46,7 @@ async def _locked(repo: RepositoryProtocol, technician_id: UUID) -> tuple[Techni
     technician = await repo.get_technician(technician_id, for_update=True)
     if technician is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="technician not found")
-    jobs = await repo.list_jobs_for_technician(technician_id)
-    return technician, [j for j in jobs if j.is_open]
+    return technician, await repo.list_jobs(technician_id=technician_id, status=OPEN_STATUSES)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -61,7 +61,7 @@ async def list_technicians(
     repo: Repository, page: PageParams, response: Response
 ) -> list[TechnicianRead]:
     technicians = await repo.list_technicians(limit=page.fetch_limit, after=page.after)
-    return [TechnicianRead.from_domain(t) for t in page.apply(technicians, response)]
+    return [TechnicianRead.from_domain(t) for t in page.apply(technicians, response, by_created)]
 
 
 @router.post("/import/preview", openapi_extra=CSV_BODY)
@@ -97,13 +97,12 @@ async def update_technician(
 
 
 @router.delete("/{technician_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_technician(technician_id: UUID, repo: Repository, request: Request) -> None:
-    """Remove a technician with nothing booked; their sign-in stops working too."""
+async def delete_technician(technician_id: UUID, repo: Repository) -> None:
+    """Remove a technician with nothing booked; their sign-in stops working with it."""
     technician, open_jobs = await _locked(repo, technician_id)
     technician.ensure_removable(open_jobs)
     await repo.delete_technician(technician)
     await repo.commit()
-    await _accounts(request).deactivate_technician(technician_id)
 
 
 @router.get("/{technician_id}/login")

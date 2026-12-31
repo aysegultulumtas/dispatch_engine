@@ -229,3 +229,24 @@ def browser(app: FastAPI) -> Iterator[TestClient]:
     """A client with no API key: it has to sign in like a person."""
     with TestClient(app, base_url="https://testserver") as c:
         yield c
+
+
+def test_the_maintenance_list_goes_on_past_its_first_page(client: TestClient) -> None:
+    """It used to stop at 200 devices without saying so."""
+    ayse = _customer(client)
+    same_day = str(today() + timedelta(days=3))
+    for n in range(5):
+        _device(client, ayse, name=f"d{n}", next_due_on=same_day)
+    first = _device(client, ayse, name="late", next_due_on=str(today() - timedelta(days=1)))
+
+    seen: list[str] = []
+    params: dict[str, str | int] = {"limit": 2}
+    while True:
+        page = client.get("/v1/maintenance", params=params)
+        assert page.status_code == 200 and len(page.json()) == 2
+        seen += [item["device"]["id"] for item in page.json()]
+        if (cursor := page.headers.get("X-Next-Cursor")) is None:
+            break
+        params["cursor"] = cursor
+    assert len(seen) == len(set(seen)) == 6  # none twice, none lost among equal dates
+    assert seen[0] == first["id"]

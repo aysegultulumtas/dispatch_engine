@@ -6,22 +6,38 @@ database holds now, never from a row cached earlier in the same session (the SSE
 stream polls on one long-lived session; the worker re-reads after locking).
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import CursorResult, Select, and_, delete, func, or_, select, tuple_, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    Select,
+    String,
+    and_,
+    case,
+    delete,
+    func,
+    or_,
+    select,
+    tuple_,
+    update,
+)
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import SessionTransaction, selectinload
 
 from dispatch_engine.domain import (
+    BUSIEST_CUSTOMERS,
     OPEN_STATUSES,
     UNFINISHED_STATUSES,
     Assignment,
     Company,
     Customer,
+    CustomerTally,
     Device,
     DispatchRun,
     DispatchRunStatus,
@@ -29,19 +45,29 @@ from dispatch_engine.domain import (
     Job,
     JobEvent,
     JobEventKind,
+    JobReport,
     JobStatus,
+    MoneySummary,
     Payment,
     PaymentMethod,
     Priority,
+    ReportLine,
+    ReportRow,
+    ReportTotals,
     RunReport,
     ServiceReport,
+    Span,
     Technician,
     TimeWindow,
     Unplaced,
     UnplacedReason,
+    day_bounds,
+    last_days,
+    local_day,
 )
 
 from .orm import (
+    AccountRow,
     CompanyRow,
     CustomerRow,
     DeviceRow,
@@ -51,12 +77,20 @@ from .orm import (
     PaymentRow,
     TechnicianRow,
 )
-from .repository import Keyset
+from .repository import ACCENTED, EVER, PLAIN, Keyset, Search
 
 _FINISHED = (DispatchRunStatus.SUCCEEDED.value, DispatchRunStatus.FAILED.value)
 _OPEN = [s.value for s in OPEN_STATUSES]
 _UNFINISHED = [s.value for s in UNFINISHED_STATUSES]
 _FRESH = {"populate_existing": True}
+_TURKISH = "tr-x-icu"  # the collation that puts Ç after C and İ after I
+# The moment a job is about: the rule of Job.when.
+_WHEN = func.coalesce(JobRow.scheduled_start, JobRow.window_start, JobRow.created_at)
+# The rule of Job.balance_kurus, visits only.
+_OWED = and_(
+    JobRow.status.in_([JobStatus.ON_SITE.value, JobStatus.COMPLETED.value]),
+    JobRow.fee_kurus > JobRow.paid_kurus,
+)
 # Arbitrary key for PostgresRepository.lock_writes; no other advisory lock exists here.
 _WRITE_LOCK = 7_310_001
 
@@ -73,7 +107,7 @@ def _technician_to_domain(row: TechnicianRow) -> Technician:
         shift_start=row.shift_start,
         shift_end=row.shift_end,
         active=row.active,
-        job_ids=[j.id for j in row.jobs if j.status in _OPEN],
+        job_ids=[j.id for j in row.jobs],  # the open ones: see _technicians
         created_at=row.created_at,
     )
 
@@ -314,9 +348,10 @@ def _job_event_to_domain(row: JobEventRow) -> JobEvent:
 
 def _technicians() -> Select[tuple[TechnicianRow]]:
     # selectinload: the open-job count needs the jobs, and lazy loading would
-    # raise MissingGreenlet under asyncio.
-    stmt = select(TechnicianRow).options(selectinload(TechnicianRow.jobs))
-    return stmt.where(TechnicianRow.deleted_at.is_(None))
+    # raise MissingGreenlet under asyncio. Only the open ones: every booking and
+    # every screen reads the team, and a technician's past only grows.
+    held = selectinload(TechnicianRow.jobs.and_(JobRow.status.in_(_OPEN)))
+    return select(TechnicianRow).options(held).where(TechnicianRow.deleted_at.is_(None))
 
 
 def _customers() -> Select[tuple[CustomerRow]]:
@@ -333,6 +368,26 @@ def _jobs() -> Select[tuple[JobRow]]:
 
 def _payments() -> Select[tuple[PaymentRow]]:
     return select(PaymentRow).where(PaymentRow.deleted_at.is_(None))
+
+
+def _within(span: Span) -> list[ColumnElement[bool]]:
+    bounds = []
+    if span.first is not None:
+        bounds.append(_WHEN >= day_bounds(span.first)[0])
+    if span.last is not None:
+        bounds.append(_WHEN < day_bounds(span.last)[1])
+    return bounds
+
+
+def _found_by(search: Search) -> ColumnElement[bool]:
+    """Search.finds, as SQL."""
+    text = func.concat_ws(" ", CustomerRow.name, CustomerRow.address)
+    text = func.lower(func.translate(text, ACCENTED, PLAIN))
+    phone = func.regexp_replace(CustomerRow.phone, "[^0-9]", "", "g")
+    return or_(
+        and_(*(text.regexp_match(rf"\m{word}") for word in search.words)),
+        *(phone.contains(digits) for digits in search.digits),
+    )
 
 
 class PostgresRepository:
@@ -411,6 +466,11 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"technician {technician.id} not found")
         row.deleted_at = datetime.now(UTC)
+        # Here, not in the account store: two transactions could leave somebody off
+        # the roster who still signs in. Open sessions end too (see account_for).
+        await self._session.execute(
+            update(AccountRow).where(AccountRow.technician_id == technician.id).values(active=False)
+        )
 
     async def add_customer(self, customer: Customer) -> Customer:
         await self.lock_writes()
@@ -429,15 +489,37 @@ class PostgresRepository:
         return _customer_to_domain(row) if row else None
 
     async def list_customers(
-        self, limit: int | None = None, after: Keyset | None = None
+        self, limit: int | None = None, after: tuple[str, UUID] | None = None, q: str = ""
     ) -> list[Customer]:
-        stmt = _customers().order_by(CustomerRow.created_at, CustomerRow.id)
+        name = CustomerRow.name.collate(_TURKISH)
+        stmt = _customers().order_by(name, CustomerRow.id)
+        if (search := Search.parse(q)).words:
+            stmt = stmt.where(_found_by(search))
         if after is not None:
-            stmt = stmt.where(tuple_(CustomerRow.created_at, CustomerRow.id) > after)
+            stmt = stmt.where(tuple_(name, CustomerRow.id) > after)
         if limit is not None:
             stmt = stmt.limit(limit)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_customer_to_domain(row) for row in rows]
+
+    async def tally_customers(self, customer_ids: Sequence[UUID]) -> dict[UUID, CustomerTally]:
+        jobs = (
+            select(
+                JobRow.customer_id,
+                func.count(),
+                func.count().filter(JobRow.status.in_(_UNFINISHED)),
+            )
+            .where(JobRow.customer_id.in_(customer_ids), JobRow.deleted_at.is_(None))
+            .group_by(JobRow.customer_id)
+        )
+        devices = (
+            select(DeviceRow.customer_id, func.count())
+            .where(DeviceRow.customer_id.in_(customer_ids), DeviceRow.deleted_at.is_(None))
+            .group_by(DeviceRow.customer_id)
+        )
+        work = {i: (n, ahead) for i, n, ahead in (await self._session.execute(jobs)).tuples()}
+        owned = dict((await self._session.execute(devices)).tuples().all())
+        return {i: CustomerTally(*work.get(i, (0, 0)), owned.get(i, 0)) for i in customer_ids}
 
     async def update_customer(self, customer: Customer) -> None:
         await self.lock_writes()
@@ -457,11 +539,6 @@ class PostgresRepository:
             .where(DeviceRow.customer_id == customer.id, DeviceRow.deleted_at.is_(None))
             .values(deleted_at=row.deleted_at)
         )
-
-    async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]:
-        stmt = _jobs().where(JobRow.customer_id == customer_id)
-        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
-        return [_job_to_domain(row) for row in rows]
 
     async def add_device(self, device: Device) -> Device:
         await self.lock_writes()
@@ -509,7 +586,9 @@ class PostgresRepository:
             raise ValueError(f"device {device.id} not found")
         row.deleted_at = datetime.now(UTC)
 
-    async def list_due_devices(self, by: date, limit: int) -> list[tuple[Device, Customer]]:
+    async def list_due_devices(
+        self, by: date, limit: int | None = None, after: tuple[date, UUID] | None = None
+    ) -> list[tuple[Device, Customer]]:
         stmt = (
             select(DeviceRow, CustomerRow)
             .join(CustomerRow, CustomerRow.id == DeviceRow.customer_id)
@@ -521,6 +600,8 @@ class PostgresRepository:
             .order_by(DeviceRow.next_due_on, DeviceRow.id)
             .limit(limit)
         )
+        if after is not None:
+            stmt = stmt.where(tuple_(DeviceRow.next_due_on, DeviceRow.id) > after)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).tuples().all()
         return [(_device_to_domain(d), _customer_to_domain(c)) for d, c in rows]
 
@@ -565,13 +646,22 @@ class PostgresRepository:
         after: Keyset | None = None,
         day: tuple[datetime, datetime] | None = None,
         unpaid: bool = False,
+        *,
+        status: Collection[JobStatus] | None = None,
+        technician_id: UUID | None = None,
+        customer_id: UUID | None = None,
+        span: Span = EVER,
     ) -> list[Job]:
-        stmt = _jobs().order_by(JobRow.created_at, JobRow.id)
-        if unpaid:  # the rule of Job.balance_kurus, visits only
-            stmt = stmt.where(
-                JobRow.status.in_([JobStatus.ON_SITE.value, JobStatus.COMPLETED.value]),
-                JobRow.fee_kurus > JobRow.paid_kurus,
-            )
+        position = tuple_(_WHEN if unpaid else JobRow.created_at, JobRow.id)
+        stmt = _jobs().where(*_within(span)).order_by(*position)
+        if unpaid:
+            stmt = stmt.where(_OWED)
+        if status is not None:
+            stmt = stmt.where(JobRow.status.in_([s.value for s in status]))
+        if technician_id is not None:
+            stmt = stmt.where(JobRow.technician_id == technician_id)
+        if customer_id is not None:
+            stmt = stmt.where(JobRow.customer_id == customer_id)
         if day is not None:
             stmt = stmt.where(
                 or_(
@@ -580,19 +670,109 @@ class PostgresRepository:
                 )
             )
         if after is not None:
-            stmt = stmt.where(tuple_(JobRow.created_at, JobRow.id) > after)
+            stmt = stmt.where(position > after)
         if limit is not None:
             stmt = stmt.limit(limit)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
+    async def job_report(self, days: int | None, today: date) -> JobReport:
+        kept = JobRow.deleted_at.is_(None)
+        span = EVER
+        if days:
+            latest = await self._session.scalar(select(func.max(_WHEN)).where(kept))
+            span = last_days(days, local_day(latest) if latest else None, today)
+        counted = [kept, *_within(span)]
+
+        done = JobRow.status == JobStatus.COMPLETED.value
+        jobs, completed = func.count(JobRow.id), func.count(JobRow.id).filter(done)
+        numbers = (
+            jobs,
+            completed,
+            func.count(JobRow.id).filter(JobRow.status.in_(_UNFINISHED)),
+            func.coalesce(func.sum(JobRow.duration_min).filter(done), 0),
+        )
+
+        async def lines(stmt: Select[Any]) -> list[ReportLine]:
+            return [ReportLine(*row) for row in (await self._session.execute(stmt)).all()]
+
+        totals = select(JobRow.status, jobs).where(*counted).group_by(JobRow.status)
+        # Outer: the idle are on the roster too. Whoever left is listed for the work done.
+        listed = TechnicianRow.deleted_at.is_(None)
+        technicians = (
+            select(
+                sql_cast(TechnicianRow.id, String),
+                case((listed, TechnicianRow.name)),
+                *numbers,
+            )
+            .outerjoin(JobRow, and_(JobRow.technician_id == TechnicianRow.id, *counted))
+            .group_by(TechnicianRow.id)
+            .having(or_(listed, jobs > 0))
+            .order_by(
+                completed.desc(),
+                listed.desc(),
+                TechnicianRow.name.collate(_TURKISH),
+                TechnicianRow.id,
+            )
+        )
+        skills = (
+            select(JobRow.skill, JobRow.skill, *numbers)
+            .where(*counted)
+            .group_by(JobRow.skill)
+            .order_by(jobs.desc(), JobRow.skill.collate(_TURKISH))
+        )
+        # By record, else by the name typed; under the name its newest job carries.
+        named = JobRow.customer_name != ""
+        who = func.coalesce(sql_cast(JobRow.customer_id, String), "name:" + JobRow.customer_name)
+        newest = aggregate_order_by(
+            JobRow.customer_name, JobRow.created_at.desc(), JobRow.id.desc()
+        )
+        name = func.array_agg(newest).filter(named)[1]
+        customers = (
+            select(who, name, *numbers)
+            .where(*counted, or_(JobRow.customer_id.is_not(None), named))
+            .group_by(who)
+            .order_by(jobs.desc(), name.collate(_TURKISH), who)
+            .limit(BUSIEST_CUSTOMERS)
+        )
+        by_status = (await self._session.execute(totals)).tuples()
+        return JobReport(
+            span=span,
+            totals=ReportTotals.of({JobStatus(status): n for status, n in by_status}),
+            technicians=await lines(technicians),
+            skills=await lines(skills),
+            customers=await lines(customers),
+        )
+
+    async def list_report_rows(self, span: Span) -> list[ReportRow]:
+        # Columns, not JobRow objects: "everything" is tens of thousands of jobs.
+        stmt = (
+            select(
+                _WHEN,
+                JobRow.title,
+                JobRow.skill,
+                JobRow.priority,
+                JobRow.status,
+                TechnicianRow.name,
+                JobRow.customer_name,
+                JobRow.customer_phone,
+                JobRow.address,
+                JobRow.duration_min,
+            )
+            .outerjoin(
+                TechnicianRow,
+                and_(TechnicianRow.id == JobRow.technician_id, TechnicianRow.deleted_at.is_(None)),
+            )
+            .where(JobRow.deleted_at.is_(None), *_within(span))
+            .order_by(_WHEN, JobRow.id)
+        )
+        return [
+            ReportRow(local_day(when), title, skill, Priority(priority), JobStatus(status), *rest)
+            for when, title, skill, priority, status, *rest in await self._session.execute(stmt)
+        ]
+
     async def list_open_jobs(self) -> list[Job]:
         stmt = _jobs().where(JobRow.status.in_(_OPEN))
-        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
-        return [_job_to_domain(row) for row in rows]
-
-    async def list_jobs_for_technician(self, technician_id: UUID) -> list[Job]:
-        stmt = _jobs().where(JobRow.technician_id == technician_id)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
@@ -666,16 +846,34 @@ class PostgresRepository:
         self,
         since: date,
         limit: int | None = None,
-        after: Keyset | None = None,
+        after: tuple[date, datetime, UUID] | None = None,
     ) -> list[Payment]:
+        position = (PaymentRow.received_on, PaymentRow.created_at, PaymentRow.id)
         stmt = _payments().where(PaymentRow.received_on >= since)
-        stmt = stmt.order_by(PaymentRow.created_at, PaymentRow.id)
+        stmt = stmt.order_by(*(column.desc() for column in position))
         if after is not None:
-            stmt = stmt.where(tuple_(PaymentRow.created_at, PaymentRow.id) > after)
+            stmt = stmt.where(tuple_(*position) < after)
         if limit is not None:
             stmt = stmt.limit(limit)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_payment_to_domain(row) for row in rows]
+
+    async def money_summary(self, since: date) -> MoneySummary:
+        owed = select(func.count(), func.sum(JobRow.fee_kurus - JobRow.paid_kurus)).where(
+            JobRow.deleted_at.is_(None), _OWED
+        )
+        owed_jobs, owed_kurus = (await self._session.execute(owed)).one()
+        by_method = (
+            select(PaymentRow.method, func.sum(PaymentRow.amount_kurus))
+            .where(PaymentRow.deleted_at.is_(None), PaymentRow.received_on >= since)
+            .group_by(PaymentRow.method)
+        )
+        received = dict((await self._session.execute(by_method)).tuples().all())
+        return MoneySummary(
+            owed_kurus=owed_kurus or 0,
+            owed_jobs=owed_jobs,
+            collected={method: received.get(method.value, 0) for method in PaymentMethod},
+        )
 
     async def delete_payment(self, job: Job, payment: Payment) -> None:
         await self.update_job(job)

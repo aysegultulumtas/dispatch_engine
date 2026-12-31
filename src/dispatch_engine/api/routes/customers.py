@@ -1,16 +1,17 @@
 """Customer records, so a returning caller's details are typed once."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
-from dispatch_engine.domain import Customer
+from dispatch_engine.domain import UNFINISHED_STATUSES, Customer
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
 from ..csv_import import CSV_BODY, customers_in
 from ..deps import Repository
-from ..pagination import PageParams
-from ..schemas import CustomerCreate, CustomerRead, ImportResult
+from ..pagination import ByName
+from ..schemas import CustomerCreate, CustomerListed, CustomerRead, ImportResult, SearchText
 from ..security import require_staff
 
 router = APIRouter(prefix="/customers", tags=["customers"], dependencies=[Depends(require_staff)])
@@ -32,10 +33,20 @@ async def create_customer(payload: CustomerCreate, repo: Repository) -> Customer
 
 @router.get("")
 async def list_customers(
-    repo: Repository, page: PageParams, response: Response
-) -> list[CustomerRead]:
-    customers = await repo.list_customers(limit=page.fetch_limit, after=page.after)
-    return [CustomerRead.from_domain(c) for c in page.apply(customers, response)]
+    repo: Repository,
+    page: ByName,
+    response: Response,
+    q: Annotated[
+        SearchText,
+        Query(description="how words of the name or address begin, or part of the phone number"),
+    ] = "",
+) -> list[CustomerListed]:
+    """By name, each with how many jobs and devices they have. A search does not
+    mind capitals, Turkish letters or how a phone number is spaced."""
+    found = await repo.list_customers(limit=page.fetch_limit, after=page.after, q=q)
+    customers = page.apply(found, response, lambda c: (c.name, c.id))
+    tallies = await repo.tally_customers([c.id for c in customers])
+    return [CustomerListed.with_tally(c, tallies[c.id]) for c in customers]
 
 
 @router.post("/import/preview", openapi_extra=CSV_BODY)
@@ -65,7 +76,7 @@ async def update_customer(
     """Replace a customer's details. A new name or phone also reaches their
     unfinished jobs that still carried the old one."""
     customer = await _locked(repo, customer_id)
-    jobs = await repo.list_jobs_for_customer(customer_id)
+    jobs = await repo.list_jobs(customer_id=customer_id, status=UNFINISHED_STATUSES)
     for job in customer.revise(payload.to_domain(), jobs):
         await repo.update_job(job)
     await repo.update_customer(customer)
@@ -77,6 +88,8 @@ async def update_customer(
 async def delete_customer(customer_id: UUID, repo: Repository) -> None:
     """Remove a customer with no unfinished work (409 otherwise); past jobs stay."""
     customer = await _locked(repo, customer_id)
-    customer.ensure_removable(await repo.list_jobs_for_customer(customer_id))
+    customer.ensure_removable(
+        await repo.list_jobs(customer_id=customer_id, status=UNFINISHED_STATUSES)
+    )
     await repo.delete_customer(customer)
     await repo.commit()

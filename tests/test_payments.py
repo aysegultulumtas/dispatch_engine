@@ -1,16 +1,18 @@
 """Collecting the fee of a visit: what is owed, who took the money, and what can
 never happen to the books."""
 
+import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dispatch_engine.domain import local_day
+from dispatch_engine.infra.memory import InMemoryRepository
 
 FEE = 125_000
 PASSWORD = "correct horse battery"
@@ -204,7 +206,7 @@ def test_the_office_sees_who_owes_and_what_came_in(client: TestClient) -> None:
     ]
     since = (TODAY - timedelta(days=40)).isoformat()
     both = client.get("/v1/payments", params={"since": since}).json()
-    assert [p["job_title"] for p in both] == ["Owing", "Paid"]
+    assert [p["job_title"] for p in both] == ["Owing", "Paid"]  # the latest money first
     first_page = client.get("/v1/payments", params={"since": since, "limit": 1})
     cursor = first_page.headers["X-Next-Cursor"]
     second_page = client.get("/v1/payments", params={"since": since, "limit": 1, "cursor": cursor})
@@ -246,3 +248,49 @@ def test_nobody_touches_money_without_signing_in(client: TestClient, browser: Te
     assert browser.get(f"/v1/jobs/{job_id}/payments").status_code == 401
     assert browser.delete(f"/v1/jobs/{job_id}/payments/{uuid4()}").status_code == 401
     assert browser.get("/v1/payments").status_code == 401
+
+
+def test_the_totals_do_not_need_the_lists(client: TestClient) -> None:
+    _technician(client)
+    empty = {"owed_kurus": 0, "owed_jobs": 0, "collected": {"cash": 0, "card": 0, "transfer": 0}}
+    assert client.get("/v1/payments/summary").json() == empty
+
+    first, second, paid = (_charged(client) for _ in range(3))
+    assert _pay(client, first, 25_000).status_code == 201
+    assert _pay(client, paid, FEE, method="card").status_code == 201
+    old = {"received_on": (TODAY - timedelta(days=30)).isoformat()}
+    assert _pay(client, second, 5_000, **old).status_code == 201
+
+    summary = client.get("/v1/payments/summary").json()
+    assert (summary["owed_jobs"], summary["owed_kurus"]) == (2, 2 * FEE - 30_000)
+    assert summary["collected"] == {"cash": 25_000, "card": FEE, "transfer": 0}
+    longer = client.get("/v1/payments/summary", params={"since": old["received_on"]}).json()
+    assert longer["collected"]["cash"] == 30_000
+
+
+def test_who_has_owed_longest_comes_first_page_by_page(
+    client: TestClient, repo: InMemoryRepository
+) -> None:
+    _technician(client)
+    visits = [_charged(client) for _ in range(3)]
+    for job_id, days_ago in zip(visits, (3, 9, 6), strict=True):
+        job = asyncio.run(repo.get_job(UUID(job_id)))
+        assert job is not None
+        job.scheduled_start = datetime.now(UTC) - timedelta(days=days_ago)
+
+    page = client.get("/v1/jobs", params={"unpaid": True, "limit": 2})
+    rest = client.get(
+        "/v1/jobs",
+        params={"unpaid": True, "limit": 2, "cursor": page.headers["X-Next-Cursor"]},
+    )
+    assert [j["id"] for j in page.json() + rest.json()] == [visits[1], visits[2], visits[0]]
+    assert "X-Next-Cursor" not in rest.headers
+
+
+def test_only_the_office_sees_the_totals(client: TestClient, browser: TestClient) -> None:
+    ada = _technician(client)
+    login = {"email": "ada@pilot.test", "password": PASSWORD}
+    assert browser.get("/v1/payments/summary").status_code == 401
+    assert client.put(f"/v1/technicians/{ada}/login", json=login).status_code == 200
+    assert browser.post("/v1/auth/login", json=login).status_code == 200
+    assert browser.get("/v1/payments/summary").status_code == 403

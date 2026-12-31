@@ -38,6 +38,17 @@ from .models import (
     Technician,
     TimeWindow,
 )
+from .reports import (
+    BUSIEST_CUSTOMERS,
+    CustomerTally,
+    JobReport,
+    MoneySummary,
+    ReportLine,
+    ReportRow,
+    ReportTotals,
+    Span,
+    last_days,
+)
 from .scheduling import (
     OPERATING_TZ,
     add_months,
@@ -50,6 +61,7 @@ from .scheduling import (
 )
 
 __all__ = [
+    "BUSIEST_CUSTOMERS",
     "OPEN_STATUSES",
     "OPERATING_TZ",
     "UNFINISHED_STATUSES",
@@ -60,6 +72,7 @@ __all__ = [
     "Company",
     "Customer",
     "CustomerHasOpenJobs",
+    "CustomerTally",
     "Device",
     "DeviceNotOfCustomer",
     "DispatchEngine",
@@ -74,8 +87,10 @@ __all__ = [
     "JobEvent",
     "JobEventKind",
     "JobHasPayments",
+    "JobReport",
     "JobStatus",
     "Leg",
+    "MoneySummary",
     "NoAvailableTechnician",
     "NoFeeToCollect",
     "Payment",
@@ -83,10 +98,14 @@ __all__ = [
     "PaymentMethod",
     "Plan",
     "Priority",
+    "ReportLine",
+    "ReportRow",
+    "ReportTotals",
     "RunReport",
     "ScheduleConflict",
     "ServiceReport",
     "SkillMismatch",
+    "Span",
     "Technician",
     "TechnicianUnavailable",
     "TimeWindow",
@@ -99,6 +118,7 @@ __all__ = [
     "distance_km",
     "earliest_start",
     "explain_unplaced",
+    "last_days",
     "legs_of",
     "local_day",
     "shift_bounds",

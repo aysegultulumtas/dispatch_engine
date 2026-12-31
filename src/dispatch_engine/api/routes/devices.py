@@ -1,17 +1,18 @@
 """Customers' appliances and the list of those due for periodic maintenance."""
 
-from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from dispatch_engine.domain import Device, local_day
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
+from dispatch_engine.infra.repository import by_created
 
 from ..csv_import import CSV_BODY, devices_in
 from ..deps import Repository
-from ..pagination import PageParams
+from ..pagination import ByDay, PageParams
 from ..schemas import (
     CustomerRead,
     Day,
@@ -27,7 +28,6 @@ from ..security import require_staff
 router = APIRouter(tags=["devices"], dependencies=[Depends(require_staff)])
 
 DUE_SOON = timedelta(days=30)
-LIST_LIMIT = 200
 
 
 async def _locked(repo: RepositoryProtocol, device_id: UUID) -> Device:
@@ -83,7 +83,7 @@ async def list_devices(
     devices = await repo.list_devices(
         limit=page.fetch_limit, after=page.after, customer_id=customer_id
     )
-    return [DeviceRead.from_domain(d) for d in page.apply(devices, response)]
+    return [DeviceRead.from_domain(d) for d in page.apply(devices, response, by_created)]
 
 
 @router.put("/devices/{device_id}")
@@ -109,15 +109,19 @@ async def delete_device(device_id: UUID, repo: Repository) -> None:
 @router.get("/maintenance")
 async def maintenance_list(
     repo: Repository,
+    page: ByDay,
+    response: Response,
     by: Annotated[
         Day | None, Query(description="due on or before this day; default: 30 days ahead")
     ] = None,
 ) -> list[MaintenanceItem]:
-    """Devices due for periodic maintenance, longest overdue first (at most 200),
-    each with its customer and the visit already opened for it, if any."""
-    due = await repo.list_due_devices(
-        by or local_day(datetime.now(UTC)) + DUE_SOON, limit=LIST_LIMIT
+    """Devices due for periodic maintenance, longest overdue first, each with its
+    customer and the visit already opened for it, if any."""
+    found = await repo.list_due_devices(
+        by or local_day(datetime.now(UTC)) + DUE_SOON, limit=page.fetch_limit, after=page.after
     )
+    # Every device in this list has a date: it is what put it there.
+    due = page.apply(found, response, lambda item: (cast(date, item[0].next_due_on), item[0].id))
     jobs = await repo.list_unfinished_jobs_for_devices([device.id for device, _ in due])
     planned = {job.device_id: job for job in jobs if job.maintenance}
     return [

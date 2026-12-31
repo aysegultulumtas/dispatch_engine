@@ -2,47 +2,88 @@
 no real I/O happens here, the object already holds the current state in place.
 Single-threaded by construction, so for_update and commit() have nothing to do."""
 
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import UTC, date, datetime
-from typing import Protocol
+from typing import Any
 from uuid import UUID
 
 from dispatch_engine.domain import (
+    BUSIEST_CUSTOMERS,
     UNFINISHED_STATUSES,
     Company,
     Customer,
+    CustomerTally,
     Device,
     DispatchRun,
     DispatchRunStatus,
     Job,
     JobEvent,
     JobEventKind,
+    JobReport,
     JobStatus,
+    MoneySummary,
     Payment,
+    PaymentMethod,
+    ReportLine,
+    ReportRow,
+    ReportTotals,
     ServiceReport,
+    Span,
     Technician,
+    last_days,
+    local_day,
 )
 
-from .repository import Keyset
+from .accounts import InMemoryAccountStore
+from .repository import EVER, Keyset, Search, by_created
 
 
-class _HasKeyset(Protocol):
-    @property
-    def id(self) -> UUID: ...
-    @property
-    def created_at(self) -> datetime: ...
-
-
-def _page[T: _HasKeyset](items: Iterable[T], limit: int | None, after: Keyset | None) -> list[T]:
-    ordered = sorted(items, key=lambda x: (x.created_at, x.id))
+def _page[T](
+    items: Iterable[T],
+    limit: int | None,
+    after: tuple[Any, ...] | None,
+    position: Callable[[T], tuple[Any, ...]],
+    *,
+    descending: bool = False,
+) -> list[T]:
+    ordered = sorted(items, key=position, reverse=descending)
     if after is not None:
-        ordered = [x for x in ordered if (x.created_at, x.id) > after]
+        ordered = [
+            x for x in ordered if (position(x) < after if descending else position(x) > after)
+        ]
     return ordered if limit is None else ordered[:limit]
 
 
+_ALPHABET = " abcçdefgğhıijklmnoöpqrsştuüvwxyz"
+
+
+def _alphabetical(name: str) -> list[int]:
+    """Turkish order, near enough for made-up names (Postgres has the real one)."""
+    lower = name.replace("I", "ı").replace("İ", "i").lower()
+    return [_ALPHABET.find(c) if c in _ALPHABET else ord(c) + 100 for c in lower]
+
+
+def _within(span: Span, job: Job) -> bool:
+    day = local_day(job.when)
+    return (span.first is None or span.first <= day) and (span.last is None or day <= span.last)
+
+
+def _owes(job: Job) -> bool:
+    visited = job.status in (JobStatus.ON_SITE, JobStatus.COMPLETED)
+    return visited and job.balance_kurus > 0
+
+
+def _line(key: str, name: str | None, jobs: Sequence[Job]) -> ReportLine:
+    done = [j for j in jobs if j.status is JobStatus.COMPLETED]
+    ahead = sum(j.status in UNFINISHED_STATUSES for j in jobs)
+    return ReportLine(key, name, len(jobs), len(done), ahead, sum(j.duration_min for j in done))
+
+
 class InMemoryRepository:
-    def __init__(self, actor: str = "api") -> None:
+    def __init__(self, actor: str = "api", accounts: InMemoryAccountStore | None = None) -> None:
         self._actor = actor
+        self._accounts = accounts
         self._customers: dict[UUID, Customer] = {}
         self._devices: dict[UUID, Device] = {}
         self._technicians: dict[UUID, Technician] = {}
@@ -83,13 +124,16 @@ class InMemoryRepository:
     async def list_technicians(
         self, limit: int | None = None, after: Keyset | None = None, *, for_update: bool = False
     ) -> list[Technician]:
-        return [self._with_open_jobs(t) for t in _page(self._technicians.values(), limit, after)]
+        page = _page(self._technicians.values(), limit, after, by_created)
+        return [self._with_open_jobs(t) for t in page]
 
     async def update_technician(self, technician: Technician) -> None:
         self._technicians[technician.id] = technician
 
     async def delete_technician(self, technician: Technician) -> None:
         del self._technicians[technician.id]
+        if self._accounts is not None:
+            self._accounts.close_technician(technician.id)
 
     async def add_customer(self, customer: Customer) -> Customer:
         self._customers[customer.id] = customer
@@ -99,9 +143,26 @@ class InMemoryRepository:
         return self._customers.get(customer_id)
 
     async def list_customers(
-        self, limit: int | None = None, after: Keyset | None = None
+        self, limit: int | None = None, after: tuple[str, UUID] | None = None, q: str = ""
     ) -> list[Customer]:
-        return _page(self._customers.values(), limit, after)
+        search = Search.parse(q)
+        return _page(
+            [c for c in self._customers.values() if search.finds(c)],
+            limit,
+            (_alphabetical(after[0]), after[1]) if after else None,
+            lambda c: (_alphabetical(c.name), c.id),
+        )
+
+    async def tally_customers(self, customer_ids: Sequence[UUID]) -> dict[UUID, CustomerTally]:
+        tallies = {}
+        for customer_id in customer_ids:
+            jobs = [j for j in self._jobs.values() if j.customer_id == customer_id]
+            tallies[customer_id] = CustomerTally(
+                jobs=len(jobs),
+                unfinished=sum(j.status in UNFINISHED_STATUSES for j in jobs),
+                devices=sum(d.customer_id == customer_id for d in self._devices.values()),
+            )
+        return tallies
 
     async def update_customer(self, customer: Customer) -> None:
         self._customers[customer.id] = customer
@@ -109,9 +170,6 @@ class InMemoryRepository:
     async def delete_customer(self, customer: Customer) -> None:
         del self._customers[customer.id]
         self._devices = {k: d for k, d in self._devices.items() if d.customer_id != customer.id}
-
-    async def list_jobs_for_customer(self, customer_id: UUID) -> list[Job]:
-        return [j for j in self._jobs.values() if j.customer_id == customer_id]
 
     async def add_device(self, device: Device) -> Device:
         self._devices[device.id] = device
@@ -128,7 +186,7 @@ class InMemoryRepository:
     ) -> list[Device]:
         devices = self._devices.values()
         mine = [d for d in devices if customer_id is None or d.customer_id == customer_id]
-        return _page(mine, limit, after)
+        return _page(mine, limit, after, by_created)
 
     async def update_device(self, device: Device) -> None:
         self._devices[device.id] = device
@@ -136,11 +194,12 @@ class InMemoryRepository:
     async def delete_device(self, device: Device) -> None:
         del self._devices[device.id]
 
-    async def list_due_devices(self, by: date, limit: int) -> list[tuple[Device, Customer]]:
-        due = sorted(
-            (d.next_due_on, d.id, d) for d in self._devices.values() if d.next_due_on is not None
-        )
-        return [(d, self._customers[d.customer_id]) for on, _, d in due if on <= by][:limit]
+    async def list_due_devices(
+        self, by: date, limit: int | None = None, after: tuple[date, UUID] | None = None
+    ) -> list[tuple[Device, Customer]]:
+        due = [d for d in self._devices.values() if d.next_due_on and d.next_due_on <= by]
+        page = _page(due, limit, after, lambda d: (d.next_due_on, d.id))
+        return [(d, self._customers[d.customer_id]) for d in page]
 
     async def list_unfinished_jobs_for_devices(self, device_ids: Sequence[UUID]) -> list[Job]:
         wanted = set(device_ids)
@@ -178,11 +237,21 @@ class InMemoryRepository:
         after: Keyset | None = None,
         day: tuple[datetime, datetime] | None = None,
         unpaid: bool = False,
+        *,
+        status: Collection[JobStatus] | None = None,
+        technician_id: UUID | None = None,
+        customer_id: UUID | None = None,
+        span: Span = EVER,
     ) -> list[Job]:
-        jobs: Iterable[Job] = self._jobs.values()
-        if unpaid:
-            visited = (JobStatus.ON_SITE, JobStatus.COMPLETED)
-            jobs = [j for j in jobs if j.status in visited and j.balance_kurus > 0]
+        jobs = [
+            j
+            for j in self._jobs.values()
+            if (status is None or j.status in status)
+            and (technician_id is None or j.technician_id == technician_id)
+            and (customer_id is None or j.customer_id == customer_id)
+            and _within(span, j)
+            and (not unpaid or _owes(j))
+        ]
         if day is not None:
             jobs = [
                 j
@@ -190,13 +259,68 @@ class InMemoryRepository:
                 if j.status is JobStatus.PENDING
                 or (j.scheduled_start is not None and day[0] <= j.scheduled_start < day[1])
             ]
-        return _page(jobs, limit, after)
+        return _page(jobs, limit, after, (lambda j: (j.when, j.id)) if unpaid else by_created)
+
+    async def job_report(self, days: int | None, today: date) -> JobReport:
+        jobs = await self.list_jobs()
+        latest = max((local_day(j.when) for j in jobs), default=None)
+        span = last_days(days, latest, today) if days else EVER
+        jobs = [j for j in jobs if _within(span, j)]
+
+        def of(key: Callable[[Job], object]) -> dict[Any, list[Job]]:
+            groups: dict[Any, list[Job]] = {}
+            for job in jobs:
+                if (k := key(job)) is not None:
+                    groups.setdefault(k, []).append(job)
+            return groups
+
+        by_technician = {t.id: list[Job]() for t in self._technicians.values()}
+        by_technician |= of(lambda j: j.technician_id)
+        names = {t.id: t.name for t in self._technicians.values()}
+        technicians = [_line(str(i), names.get(i), mine) for i, mine in by_technician.items()]
+        typed = of(lambda j: j.customer_id or (j.customer_name or None))
+        customers = [
+            _line(
+                str(who) if isinstance(who, UUID) else f"name:{who}",
+                next((j.customer_name for j in reversed(theirs) if j.customer_name), None),
+                theirs,
+            )
+            for who, theirs in typed.items()
+        ]
+        skills = [_line(skill, skill, theirs) for skill, theirs in of(lambda j: j.skill).items()]
+        return JobReport(
+            span=span,
+            totals=ReportTotals.of(Counter(j.status for j in jobs)),
+            technicians=sorted(
+                technicians,
+                key=lambda x: (-x.completed, x.name is None, _alphabetical(x.name or ""), x.key),
+            ),
+            skills=sorted(skills, key=lambda x: (-x.jobs, _alphabetical(x.key))),
+            customers=sorted(
+                customers, key=lambda x: (-x.jobs, _alphabetical(x.name or ""), x.key)
+            )[:BUSIEST_CUSTOMERS],
+        )
+
+    async def list_report_rows(self, span: Span) -> list[ReportRow]:
+        names = {t.id: t.name for t in self._technicians.values()}
+        return [
+            ReportRow(
+                day=local_day(j.when),
+                title=j.title,
+                skill=j.skill,
+                priority=j.priority,
+                status=j.status,
+                technician=names.get(j.technician_id) if j.technician_id else None,
+                customer_name=j.customer_name,
+                customer_phone=j.customer_phone,
+                address=j.address,
+                duration_min=j.duration_min,
+            )
+            for j in sorted(await self.list_jobs(span=span), key=lambda j: (j.when, j.id))
+        ]
 
     async def list_open_jobs(self) -> list[Job]:
         return [j for j in self._jobs.values() if j.is_open]
-
-    async def list_jobs_for_technician(self, technician_id: UUID) -> list[Job]:
-        return [j for j in self._jobs.values() if j.technician_id == technician_id]
 
     async def update_job(self, job: Job) -> None:
         self._jobs[job.id] = job  # already the same object; kept for interface parity
@@ -239,15 +363,29 @@ class InMemoryRepository:
         return self._payments.get(payment_id)
 
     async def list_job_payments(self, job_id: UUID) -> list[Payment]:
-        return _page([p for p in self._payments.values() if p.job_id == job_id], None, None)
+        mine = [p for p in self._payments.values() if p.job_id == job_id]
+        return _page(mine, None, None, by_created)
 
     async def list_payments(
         self,
         since: date,
         limit: int | None = None,
-        after: Keyset | None = None,
+        after: tuple[date, datetime, UUID] | None = None,
     ) -> list[Payment]:
-        return _page([p for p in self._payments.values() if p.received_on >= since], limit, after)
+        return _page(
+            [p for p in self._payments.values() if p.received_on >= since],
+            limit,
+            after,
+            lambda p: (p.received_on, p.created_at, p.id),
+            descending=True,
+        )
+
+    async def money_summary(self, since: date) -> MoneySummary:
+        owing = [j.balance_kurus for j in self._jobs.values() if _owes(j)]
+        collected = dict.fromkeys(PaymentMethod, 0)
+        for payment in await self.list_payments(since):
+            collected[payment.method] += payment.amount_kurus
+        return MoneySummary(sum(owing), len(owing), collected)
 
     async def delete_payment(self, job: Job, payment: Payment) -> None:
         del self._payments[payment.id]

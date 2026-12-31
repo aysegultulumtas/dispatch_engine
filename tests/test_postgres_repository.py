@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -541,6 +542,13 @@ async def test_removed_rows_vanish_from_every_read_but_keep_their_history(
     ada = await repo.add_technician(Technician("Ada", 2, frozenset({"hvac"})))
     job = await repo.add_job(Job("Boiler", "hvac"))
     await repo.commit()
+    store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))
+    account = Account(
+        email="ada@example.com", name="Ada", role=Role.TECHNICIAN, technician_id=ada.id
+    )
+    await store.add(account, hash_password("correct horse battery"))
+    token = await store.open_session(account)
+    assert await store.account_for(token) is not None
 
     job.title = "Boiler repair"
     await repo.update_job(job)
@@ -557,16 +565,51 @@ async def test_removed_rows_vanish_from_every_read_but_keep_their_history(
     assert await repo.list_technicians() == []
     kinds = [e.kind for e in await repo.list_job_events(job.id)]
     assert kinds == [JobEventKind.CREATED, JobEventKind.EDITED, JobEventKind.DELETED]
+    assert await store.account_for(token) is None  # signed out with the record
 
-    store = PostgresAccountStore(async_sessionmaker(session.bind, expire_on_commit=False))
-    account = Account(
-        email="ada@example.com", name="Ada", role=Role.TECHNICIAN, technician_id=ada.id
+
+async def test_a_technician_and_their_sign_in_go_together_or_not_at_all(
+    session: AsyncSession,
+) -> None:
+    """These were two transactions. When the second one failed, someone already
+    off the roster could go on signing in."""
+    repo = PostgresRepository(session, actor="test")
+    ada = await repo.add_technician(Technician("Ada", 2, frozenset({"hvac"})))
+    await repo.commit()
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+    store = PostgresAccountStore(maker)
+    login = ("ada@pilot.test", "correct horse battery")
+    await store.set_technician_login(ada.id, login[0], "Ada", hash_password(login[1]))
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    app.state.account_store = store
+    # The database refuses to change accounts, as it would when the connection is lost.
+    refuse = """CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'accounts cannot be changed'; END $$"""
+    await session.execute(text(refuse))
+    await session.execute(
+        text("CREATE TRIGGER refuse BEFORE UPDATE ON users EXECUTE FUNCTION refuse()")
     )
-    await store.add(account, hash_password("correct horse battery"))
-    token = await store.open_session(account)
-    assert await store.account_for(token) is not None
-    await store.deactivate_technician(ada.id)
-    assert await store.account_for(token) is None
+    await session.commit()
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        assert (await client.delete(f"/v1/technicians/{ada.id}")).status_code == 500
+        still = [t["name"] for t in (await client.get("/v1/technicians")).json()]
+        assert (still, await store.authenticate(*login) is not None) == (["Ada"], True)
+
+        await session.execute(text("DROP FUNCTION refuse() CASCADE"))
+        await session.commit()
+        assert (await client.delete(f"/v1/technicians/{ada.id}")).status_code == 204
+        assert (await client.get("/v1/technicians")).json() == []
+    assert await store.authenticate(*login) is None
 
 
 async def test_customers_are_stored_linked_to_jobs_and_soft_deleted(
@@ -581,7 +624,7 @@ async def test_customers_are_stored_linked_to_jobs_and_soft_deleted(
     stored = await repo.get_customer(customer.id, for_update=True)
     assert stored is not None
     assert (stored.name, stored.phone, stored.location) == ("Deniz", "1", home)
-    assert [j.id for j in await repo.list_jobs_for_customer(customer.id)] == [job.id]
+    assert [j.id for j in await repo.list_jobs(customer_id=customer.id)] == [job.id]
 
     await repo.delete_customer(stored)
     await repo.commit()
@@ -618,7 +661,8 @@ async def test_account_store_gives_and_resets_a_technicians_sign_in(
     assert await store.account_for(other) is None
 
     # A removed technician's address can be given to someone else.
-    await store.deactivate_technician(ada.id)
+    await repo.delete_technician(ada)
+    await repo.commit()
     assert await store.login_email(ada.id) is None
     await store.set_technician_login(bob.id, "ada@pilot.test", "bob", hash_password(second))
     assert await store.login_email(bob.id) == "ada@pilot.test"

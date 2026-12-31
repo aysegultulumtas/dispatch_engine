@@ -172,6 +172,11 @@ worker/   batch dispatch runs, hourly maintenance sweep, twice-daily demo reset
 - **Server-Sent Events, not WebSockets.** Updates only flow from server to
   browser. Every change is a row in `job_events` with a global sequence
   number; a reconnecting browser resumes from the last one it saw.
+- **Reads do not grow with the history.** Counting happens in SQL, lists that
+  grow with the years come a page at a time, and the team is read with its open
+  jobs only. With 20,000 jobs every page of the web app opens with at most 8
+  requests (it used to be over 100), and a change made elsewhere costs an open
+  screen 3 at most.
 - **Straight-line drive times, not a map API.** For one city, distance × 1.3
   at 25 km/h orders the day well enough, at no cost and with no outage risk.
   Real road routing is on the roadmap.
@@ -276,18 +281,18 @@ the root so probes never depend on an API version.
 | GET    | `/v1/technicians/{id}/login`    | the address they sign in with, or `null`        |
 | PUT    | `/v1/technicians/{id}/login`    | `{email, password}`; give or reset their sign-in, ending their sessions |
 | POST   | `/v1/customers`                 | `{name, phone?, address?, lat?, lng?, notes?}`  |
-| GET    | `/v1/customers`                 | paginated                                       |
+| GET    | `/v1/customers`                 | by name (Turkish alphabet), paginated, each with how many jobs, unfinished jobs and devices they have; `?q=` finds how words of the name or address begin, or part of the phone number, whatever the capitals, Turkish letters or spacing |
 | PUT    | `/v1/customers/{id}`            | a new name or phone also reaches their unfinished jobs that carried the old one |
 | DELETE | `/v1/customers/{id}`            | only with no unfinished job; past jobs stay, their devices go |
 | POST   | `/v1/devices`                   | `{customer_id, name, skill, serial_number?, warranty_until?, interval_months?, last_maintenance_on?, next_due_on?, notes?}`; the next date defaults to last maintenance plus the interval (12 months) |
 | GET    | `/v1/devices`                   | paginated; `?customer_id=` for one customer's   |
 | PUT, DELETE | `/v1/devices/{id}`         | replace or remove; a new name or serial number reaches its unfinished jobs |
-| GET    | `/v1/maintenance`               | devices due by `?by=YYYY-MM-DD` (default: in 30 days), oldest first, with the customer and any visit already opened |
+| GET    | `/v1/maintenance`               | devices due by `?by=YYYY-MM-DD` (default: in 30 days), oldest first, paginated, with the customer and any visit already opened |
 | POST   | `/v1/technicians/import`, `/v1/customers/import` | a CSV body (at most 1 MB, 5,000 rows, Turkish or English headers); adds the new rows, reports the others by row and column |
 | POST   | `/v1/devices/import`            | the same for appliances; a row finds its registered owner by name and phone (and address, for an owner with two), and is left out if none or several fit |
 | POST   | `.../import/preview`            | the same report, writing nothing                |
 | POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?}`; the device must be that customer's |
-| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated; `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings, `?unpaid=true` the visits with money still owed |
+| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated and narrowed by any of `?status=` (repeatable), `?technician_id=`, `?customer_id=`, `?from=` and `?to=` (the day a job is booked for, else its window's, else the day it was entered); `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings, `?unpaid=true` the visits with money still owed, longest waiting first |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
 | DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
 | GET    | `/v1/jobs/{id}/events`          | audit trail: status and schedule changes + actor |
@@ -302,11 +307,15 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/payments`        | `{amount_kurus, method: cash\|card\|transfer, received_on?, note?}`; at most what is still owed, by the job's technician or a dispatcher (only a dispatcher may date it back) |
 | GET    | `/v1/jobs/{id}/payments`        | what has been paid for the visit, oldest first |
 | DELETE | `/v1/jobs/{id}/payments/{payment_id}` | a mistaken entry (dispatchers); the history keeps it |
-| GET    | `/v1/payments`                  | everything collected since `?since=YYYY-MM-DD` (default: the last 30 days), with the job and customer, paginated (dispatchers) |
+| GET    | `/v1/payments`                  | everything collected since `?since=YYYY-MM-DD` (default: the last 30 days), the latest first, with the job and customer, paginated (dispatchers) |
+| GET    | `/v1/payments/summary`          | what is owed today over all visits, and what came in since `?since=`, by method (dispatchers) |
+| GET    | `/v1/reports`                   | jobs counted by status, technician, skill and busiest customer; `?days=7` for the last seven, all without it (dispatchers) |
+| GET    | `/v1/reports/jobs`              | the jobs behind it in one answer, for a spreadsheet; `?from=` and `?to=` (dispatchers) |
 | GET, PUT | `/v1/company`                 | `{name, address?, phone?, email?, slip_note?}`; who the slips are issued by, and the terms printed under them (dispatchers) |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs`             | recent runs, newest first                       |
 | GET    | `/v1/dispatch-runs/{id}`        | status, bookings with their drive, and the run's explanation |
+| GET    | `/v1/dispatch-runs/{id}/jobs`   | title and arrival window of every job the run mentions |
 | GET    | `/v1/dispatch-runs/{id}/events` | Server-Sent Events, closes on a terminal status |
 | GET    | `/v1/events/stream`             | live change feed (SSE), see below               |
 | POST   | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/auth/me` | session sign-in |
@@ -385,10 +394,13 @@ after 24 hours.
 
 ### Pagination
 
-The technician, job, customer and device lists are keyset-paginated on
-`(created_at, id)`: `?limit=` (default 50, max 200) and `?cursor=`. The body stays a plain array;
+The technician, job, customer, device, maintenance and payment lists are
+keyset-paginated: `?limit=` (default 50, max 200) and `?cursor=`. The body stays a plain array;
 when there is another page the response carries an `X-Next-Cursor` header —
-pass it back as `?cursor=`. A cursor that does not decode → `422`.
+pass it back as `?cursor=`. A cursor holds the last row's position in that
+list's own order (`(created_at, id)` unless the table above says otherwise), so
+a row added or removed in between neither repeats nor hides another. One that
+does not decode → `422`.
 
 ### Live status (SSE)
 

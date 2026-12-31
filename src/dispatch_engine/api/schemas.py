@@ -4,10 +4,12 @@ from datetime import UTC, date, datetime, time
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
+from fastapi import Query
 from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     field_validator,
     model_validator,
@@ -17,6 +19,7 @@ from pydantic_core import PydanticCustomError
 from dispatch_engine.domain import (
     Company,
     Customer,
+    CustomerTally,
     Device,
     DispatchRun,
     DispatchRunStatus,
@@ -24,10 +27,13 @@ from dispatch_engine.domain import (
     Job,
     JobEvent,
     JobEventKind,
+    JobReport,
     JobStatus,
+    MoneySummary,
     Payment,
     PaymentMethod,
     Priority,
+    ReportLine,
     RunReport,
     ServiceReport,
     Technician,
@@ -41,6 +47,9 @@ from dispatch_engine.infra.accounts import MIN_PASSWORD, Account, Role
 EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 LATEST = datetime(2100, 1, 1, tzinfo=UTC)
 Day = Annotated[date, Field(ge=EARLIEST.date(), lt=LATEST.date())]
+_BY_DAY = "by the day a job is booked for, else its window's, else the day it was entered"
+FirstDay = Annotated[Day | None, Query(alias="from", description=f"from this day on, {_BY_DAY}")]
+LastDay = Annotated[Day | None, Query(alias="to", description=f"up to and including, {_BY_DAY}")]
 
 
 def _plausible(moment: datetime) -> datetime:
@@ -52,20 +61,25 @@ def _plausible(moment: datetime) -> datetime:
 Moment = Annotated[AwareDatetime, AfterValidator(_plausible)]
 
 
+def _storable(value: object) -> object:
+    for text in value if isinstance(value, list) else [value]:
+        if isinstance(text, str):
+            if "\x00" in text:
+                raise ValueError("text cannot contain a NUL character")
+            text.encode()  # half a surrogate pair raises, which is a ValueError
+    return value
+
+
 class RequestModel(BaseModel):
     """Base of every request body: text must be something the database can store."""
 
     @field_validator("*")
     @classmethod
-    def _storable(cls, value: object) -> object:
-        for text in value if isinstance(value, list) else [value]:
-            if isinstance(text, str):
-                if "\x00" in text:
-                    raise ValueError("text cannot contain a NUL character")
-                text.encode()  # half a surrogate pair raises, which is a ValueError
-        return value
+    def _check_text(cls, value: object) -> object:
+        return _storable(value)
 
 
+SearchText = Annotated[str, Field(max_length=100), AfterValidator(_storable)]
 NonEmptyStr = Annotated[str, Field(min_length=1, max_length=100)]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
@@ -181,6 +195,23 @@ class CustomerRead(BaseModel):
             lat=c.location.lat if c.location else None,
             lng=c.location.lng if c.location else None,
             notes=c.notes,
+        )
+
+
+class CustomerListed(CustomerRead):
+    """A customer in the list, with how much there is behind the name."""
+
+    jobs: int
+    unfinished: int
+    devices: int
+
+    @classmethod
+    def with_tally(cls, c: Customer, tally: CustomerTally) -> "CustomerListed":
+        return cls(
+            **CustomerRead.from_domain(c).model_dump(),
+            jobs=tally.jobs,
+            unfinished=tally.unfinished,
+            devices=tally.devices,
         )
 
 
@@ -392,6 +423,16 @@ class PaymentRead(BaseModel):
 class CollectedPayment(PaymentRead):
     job_title: str
     customer_name: str | None
+
+
+class MoneySummaryRead(BaseModel):
+    owed_kurus: int  # on visits already made, whenever that was
+    owed_jobs: int
+    collected: dict[PaymentMethod, int]  # since the day asked for, in kuruş
+
+    @classmethod
+    def from_domain(cls, m: MoneySummary) -> "MoneySummaryRead":
+        return cls(owed_kurus=m.owed_kurus, owed_jobs=m.owed_jobs, collected=dict(m.collected))
 
 
 class CompanyWrite(RequestModel):
@@ -642,6 +683,86 @@ class DispatchRunRead(BaseModel):
             error=r.error,
             created_at=r.created_at,
         )
+
+
+class RunJob(BaseModel):
+    """What the runs page says about a job a run mentions."""
+
+    id: UUID
+    title: str
+    window_start: datetime | None
+    window_end: datetime | None
+
+    @classmethod
+    def from_domain(cls, j: Job) -> "RunJob":
+        return cls(
+            id=j.id,
+            title=j.title,
+            window_start=j.window.start if j.window else None,
+            window_end=j.window.end if j.window else None,
+        )
+
+
+class _FromDomain(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReportTotalsRead(_FromDomain):
+    jobs: int
+    completed: int
+    booked: int  # assigned, en route or on site
+    waiting: int
+    cancelled: int
+
+
+class ReportLineRead(_FromDomain):
+    """`key` is the technician's id, the skill, or the customer's id (`name:<typed>`
+    without a record). `name` is null for a technician no longer on the roster."""
+
+    key: str
+    name: str | None
+    jobs: int
+    completed: int
+    ahead: int  # waiting or booked
+    done_minutes: int  # planned minutes of the jobs completed
+
+
+class JobReportRead(BaseModel):
+    """A period's jobs, counted. The days are null when it covers everything."""
+
+    first_day: date | None
+    last_day: date | None
+    totals: ReportTotalsRead
+    technicians: list[ReportLineRead]
+    skills: list[ReportLineRead]
+    customers: list[ReportLineRead]  # those with the most jobs
+
+    @classmethod
+    def from_domain(cls, r: JobReport) -> "JobReportRead":
+        def lines(of: list[ReportLine]) -> list[ReportLineRead]:
+            return [ReportLineRead.model_validate(line) for line in of]
+
+        return cls(
+            first_day=r.span.first,
+            last_day=r.span.last,
+            totals=ReportTotalsRead.model_validate(r.totals),
+            technicians=lines(r.technicians),
+            skills=lines(r.skills),
+            customers=lines(r.customers),
+        )
+
+
+class ReportRowRead(_FromDomain):
+    day: date
+    title: str
+    skill: str
+    priority: Priority
+    status: JobStatus
+    technician: str | None
+    customer_name: str | None
+    customer_phone: str | None
+    address: str | None
+    duration_min: int
 
 
 class LoginRequest(RequestModel):

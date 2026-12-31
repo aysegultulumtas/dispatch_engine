@@ -11,6 +11,7 @@ asyncio.run() call instead of an async test + fixture."""
 
 import asyncio
 import os
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -32,6 +33,8 @@ from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.infra.queue import REDIS_URL
 from dispatch_engine.worker.tasks import run_dispatch
+
+from .conftest import jobs_read
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://dispatch:dispatch@localhost:5432/dispatch_test"
@@ -180,3 +183,43 @@ def test_the_last_attempt_that_fails_closes_the_run_as_failed(
     status, error = asyncio.run(_status(run_id, drop=True))
     assert status is DispatchRunStatus.FAILED
     assert error == "database went away"
+
+
+async def _add_history(tech_id: UUID) -> set[UUID]:
+    """Visits this technician finished long ago."""
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+        repo = PostgresRepository(s, actor="test")
+        done = [
+            Job(
+                title="Fixed AC",
+                skill="hvac",
+                status=JobStatus.COMPLETED,
+                technician_id=tech_id,
+                scheduled_start=datetime.now(UTC) - timedelta(days=days),
+            )
+            for days in range(30, 35)
+        ]
+        for job in done:
+            await repo.add_job(job)
+        await repo.commit()
+    await engine.dispose()
+    return {job.id for job in done}
+
+
+def test_a_run_reads_only_what_waits_and_what_is_booked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It used to load every job ever done to pick out the waiting ones."""
+    try:
+        redis.Redis.from_url(REDIS_URL).ping()
+    except redis.RedisError as exc:
+        _unreachable(str(exc))
+    monkeypatch.setattr("dispatch_engine.worker.tasks.DATABASE_URL", TEST_DATABASE_URL)
+    tech_id, job_id, run_id = asyncio.run(_seed())
+    history = asyncio.run(_add_history(tech_id))
+
+    with jobs_read() as seen:
+        run_dispatch(str(run_id))
+
+    asyncio.run(_assert_and_drop(job_id, tech_id, run_id))
+    assert job_id in seen
+    assert not seen & history

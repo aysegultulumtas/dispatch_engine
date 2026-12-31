@@ -88,7 +88,7 @@ async def _run_dispatch(run_id: str) -> None:
             # Plan on a snapshot without holding locks: solving can take a while
             # and request handlers must not queue up behind it.
             plan = DispatchEngine().dispatch_all(
-                [j for j in await repo.list_jobs() if j.status is JobStatus.PENDING],
+                await repo.list_jobs(status=[JobStatus.PENDING]),
                 await repo.list_technicians(),
                 booked_by_technician(await repo.list_open_jobs()),
                 not_before=now,

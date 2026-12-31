@@ -105,9 +105,6 @@ class AccountStore(Protocol):
     async def set_password(self, account_id: UUID, password_hash: str, keep_token: str) -> None:
         """A new password; every session except `keep_token`'s ends."""
 
-    async def deactivate_technician(self, technician_id: UUID) -> None:
-        """Their sign-in stops working, open sessions included."""
-
     async def purge_expired_sessions(self, now: datetime) -> int: ...
 
 
@@ -278,15 +275,6 @@ class PostgresAccountStore:
             await session.commit()
         return True
 
-    async def deactivate_technician(self, technician_id: UUID) -> None:
-        async with self._session_maker() as session:
-            await session.execute(
-                update(AccountRow)
-                .where(AccountRow.technician_id == technician_id)
-                .values(active=False)
-            )
-            await session.commit()
-
     async def purge_expired_sessions(self, now: datetime) -> int:
         async with self._session_maker() as session:
             result = await session.execute(delete(SessionRow).where(SessionRow.expires_at <= now))
@@ -367,7 +355,8 @@ class InMemoryAccountStore:
             if owner == account_id and digest != keep:
                 del self._sessions[digest]
 
-    async def deactivate_technician(self, technician_id: UUID) -> None:
+    def close_technician(self, technician_id: UUID) -> None:
+        """What PostgresRepository.delete_technician does to the account row."""
         for email, (account, digest) in list(self._accounts.items()):
             if account.technician_id == technician_id:
                 self._accounts[email] = (replace(account, active=False), digest)

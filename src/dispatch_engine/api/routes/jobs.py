@@ -16,6 +16,7 @@ from dispatch_engine.domain import (
     Device,
     Job,
     JobStatus,
+    Span,
     booked_by_technician,
     day_bounds,
     local_day,
@@ -28,9 +29,11 @@ from ..schemas import (
     AssignRequest,
     CompanyRead,
     Day,
+    FirstDay,
     JobCreate,
     JobEventRead,
     JobRead,
+    LastDay,
     NoteCreate,
     ServiceReportWrite,
     ServiceSlipRead,
@@ -94,15 +97,31 @@ async def list_jobs(
         Day | None,
         Query(description="only pending jobs and jobs scheduled that day (operating timezone)"),
     ] = None,
-    unpaid: Annotated[bool, Query(description="only visits with a fee not yet fully paid")] = False,
+    unpaid: Annotated[
+        bool,
+        Query(description="only visits with a fee not yet fully paid, longest waiting first"),
+    ] = False,
+    statuses: Annotated[
+        list[JobStatus] | None, Query(alias="status", description="any of these; may be repeated")
+    ] = None,
+    technician_id: UUID | None = None,
+    customer_id: UUID | None = None,
+    first: FirstDay = None,
+    last: LastDay = None,
 ) -> list[JobRead]:
+    """Oldest entry first; every filter given must hold."""
     jobs = await repo.list_jobs(
         limit=page.fetch_limit,
         after=page.after,
         day=day_bounds(day) if day else None,
         unpaid=unpaid,
+        status=statuses,
+        technician_id=technician_id,
+        customer_id=customer_id,
+        span=Span(first, last),
     )
-    return [JobRead.from_domain(j) for j in page.apply(jobs, response)]
+    listed = page.apply(jobs, response, lambda j: (j.when if unpaid else j.created_at, j.id))
+    return [JobRead.from_domain(j) for j in listed]
 
 
 @router.get("/{job_id}")

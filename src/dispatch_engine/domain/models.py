@@ -184,6 +184,12 @@ class Job:
         return None if self.scheduled_start is None else self.scheduled_start + self.duration
 
     @property
+    def when(self) -> datetime:
+        """The moment the job is about: when it starts, else when it may start,
+        else when it was asked for. Reports and date filters go by its day."""
+        return self.scheduled_start or (self.window.start if self.window else self.created_at)
+
+    @property
     def is_open(self) -> bool:
         return self.status in OPEN_STATUSES
 
@@ -557,6 +563,14 @@ class DispatchRun:
     report: RunReport | None = None  # why it did what it did (see explain.py)
     error: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def job_ids(self) -> set[UUID]:
+        """Every job the outcome mentions: booked, driven from, left waiting, in the way."""
+        ids = {a.job_id for a in self.assignments}
+        ids |= {a.previous_job_id for a in self.assignments if a.previous_job_id}
+        for left in self.report.unplaced if self.report else []:
+            ids |= {left.job_id, *left.blocking_job_ids}
+        return ids
 
     def start(self) -> None:
         if self.status is not DispatchRunStatus.QUEUED:

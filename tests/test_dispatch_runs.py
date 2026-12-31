@@ -1,6 +1,19 @@
+import asyncio
+from uuid import uuid4
+
 import pytest
 import redis
 from fastapi.testclient import TestClient
+
+from dispatch_engine.domain import (
+    Assignment,
+    DispatchRun,
+    Job,
+    RunReport,
+    Unplaced,
+    UnplacedReason,
+)
+from dispatch_engine.infra.memory import InMemoryRepository
 
 from .conftest import FakeQueue
 
@@ -53,3 +66,37 @@ def test_an_unreachable_queue_says_so_and_leaves_no_run_waiting(
 
     monkeypatch.undo()
     assert client.post("/v1/dispatch-runs", headers=headers).status_code == 202  # same key
+
+
+def test_a_run_names_the_jobs_it_mentions_and_no_others(
+    client: TestClient, repo: InMemoryRepository
+) -> None:
+    """The runs page used to download every job there is to put titles on a few."""
+    booked, before, waiting, blocker, other, removed = (
+        Job(title, "hvac")
+        for title in ("Booked", "Before", "Waiting", "Blocker", "Other", "Removed")
+    )
+    run = DispatchRun()
+    run.start()
+    unplaced = Unplaced(waiting.id, UnplacedReason.FULLY_BOOKED, "booked up", (blocker.id,))
+    report = RunReport(2, 10, 1.0, 1, 10, 1.0, [unplaced])
+    run.succeed(
+        [
+            Assignment(booked.id, uuid4(), previous_job_id=before.id),
+            Assignment(removed.id, uuid4()),
+        ],
+        report,
+    )
+
+    async def store() -> None:
+        for job in (booked, before, waiting, blocker, other, removed):
+            await repo.add_job(job)
+        await repo.delete_job(removed)
+        await repo.add_dispatch_run(run)
+
+    asyncio.run(store())
+
+    jobs = client.get(f"/v1/dispatch-runs/{run.id}/jobs").json()
+    assert {j["title"] for j in jobs} == {"Booked", "Before", "Waiting", "Blocker"}
+    assert set(jobs[0]) == {"id", "title", "window_start", "window_end"}
+    assert client.get(f"/v1/dispatch-runs/{uuid4()}/jobs").status_code == 404

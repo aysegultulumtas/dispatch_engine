@@ -237,3 +237,34 @@ def test_ready_does_not_say_why_a_dependency_is_down(
     assert r.status_code == 503
     assert r.json()["database"] == "unavailable"
     assert "db-host" not in r.text
+
+
+def test_the_job_list_can_be_narrowed(client: TestClient) -> None:
+    ada, bob = _technician(client, "Ada", 5)["id"], _technician(client, "Bob", 5)["id"]
+    customer = client.post("/v1/customers", json={"name": "Deniz"}).json()["id"]
+    jobs = {}
+    for title, who, at in (("a", ada, 9), ("b", bob, 9), ("c", ada, 13)):
+        body = {"title": title, "skill": "hvac", "customer_id": customer if title != "b" else None}
+        jobs[title] = client.post("/v1/jobs", json=body).json()["id"]
+        slot = {"technician_id": who, "scheduled_start": _tomorrow(at)}
+        assert client.post(f"/v1/jobs/{jobs[title]}/assign", json=slot).status_code == 200
+    client.post(f"/v1/jobs/{jobs['c']}/complete")
+    client.post("/v1/jobs", json={"title": "waiting", "skill": "hvac"})
+
+    def titles(**params: object) -> str:
+        r = client.get("/v1/jobs", params=params)  # type: ignore[arg-type]
+        assert r.status_code == 200, r.text
+        return " ".join(j["title"] for j in r.json())
+
+    assert titles(status="pending") == "waiting"
+    assert titles(status=["assigned", "completed"]) == "a b c"
+    assert titles(technician_id=ada) == "a c"
+    assert titles(technician_id=ada, status="assigned") == "a"
+    assert titles(customer_id=customer, status="completed") == "c"
+    today = datetime.now(OPERATING_TZ).date()
+    tomorrow = today + timedelta(days=1)
+    assert titles(**{"from": tomorrow}) == "a b c"  # a waiting job's day is the day it was asked
+    assert titles(**{"from": today, "to": today}) == "waiting"
+    assert titles(**{"to": today - timedelta(days=1)}) == ""
+    for bad in ({"status": "done"}, {"technician_id": "ada"}, {"from": "0001-01-01"}):
+        assert client.get("/v1/jobs", params=bad).status_code == 422

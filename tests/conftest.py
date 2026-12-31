@@ -1,10 +1,13 @@
+import contextlib
 import os
 from collections.abc import Iterator
 from typing import Any
+from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from dispatch_engine.api.app import create_app
 from dispatch_engine.api.deps import get_queue, get_repository
@@ -12,6 +15,7 @@ from dispatch_engine.api.ratelimit import login_rate_limit, rate_limit
 from dispatch_engine.infra.accounts import InMemoryAccountStore
 from dispatch_engine.infra.idempotency import InMemoryIdempotencyStore
 from dispatch_engine.infra.memory import InMemoryRepository
+from dispatch_engine.infra.orm import JobRow
 
 TEST_API_KEY = "test-key"
 
@@ -51,8 +55,8 @@ def idempotency_store() -> InMemoryIdempotencyStore:
 
 
 @pytest.fixture
-def repo() -> InMemoryRepository:
-    return InMemoryRepository()
+def repo(accounts: InMemoryAccountStore) -> InMemoryRepository:
+    return InMemoryRepository(accounts=accounts)
 
 
 @pytest.fixture
@@ -85,3 +89,20 @@ def client(app: FastAPI) -> Iterator[TestClient]:
     with TestClient(app, base_url="https://testserver") as c:
         c.headers["X-API-Key"] = TEST_API_KEY  # every test is authenticated unless it opts out
         yield c
+
+
+@contextlib.contextmanager
+def jobs_read() -> Iterator[set[UUID]]:
+    """The id of every job row the code inside takes out of the database."""
+    seen: set[UUID] = set()
+
+    def note(row: JobRow, *_: Any) -> None:
+        seen.add(row.id)
+
+    for name in ("load", "refresh"):
+        event.listen(JobRow, name, note)
+    try:
+        yield seen
+    finally:
+        for name in ("load", "refresh"):
+            event.remove(JobRow, name, note)

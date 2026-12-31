@@ -1,7 +1,7 @@
 """Money collected for visits. The fee comes from the service report; each payment
 is its own record, and a mistaken one is removed, never edited."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -11,13 +11,27 @@ from dispatch_engine.domain import Job, Payment, local_day
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
 from ..deps import Repository
-from ..pagination import PageParams
-from ..schemas import CollectedPayment, Day, JobRead, PaymentCreate, PaymentRead
+from ..pagination import ByDayAndMoment
+from ..schemas import (
+    CollectedPayment,
+    Day,
+    JobRead,
+    MoneySummaryRead,
+    PaymentCreate,
+    PaymentRead,
+)
 from ..security import CurrentPrincipal, Principal, require_staff
 
 router = APIRouter(tags=["payments"])
 
 RECENT = timedelta(days=29)  # with today: the last 30 days
+Since = Annotated[
+    Day | None, Query(description="received on or after this day; default: last 30 days")
+]
+
+
+def _recent(since: date | None) -> date:
+    return since or local_day(datetime.now(UTC)) - RECENT
 
 
 async def _job_or_404(
@@ -83,23 +97,21 @@ async def remove_payment(
     await repo.commit()
 
 
+@router.get("/payments/summary", dependencies=[Depends(require_staff)])
+async def money_summary(repo: Repository, since: Since = None) -> MoneySummaryRead:
+    """What is owed today over all visits, and what came in, by method."""
+    return MoneySummaryRead.from_domain(await repo.money_summary(_recent(since)))
+
+
 @router.get("/payments", dependencies=[Depends(require_staff)])
 async def collected(
-    repo: Repository,
-    page: PageParams,
-    response: Response,
-    since: Annotated[
-        Day | None, Query(description="received on or after this day; default: last 30 days")
-    ] = None,
+    repo: Repository, page: ByDayAndMoment, response: Response, since: Since = None
 ) -> list[CollectedPayment]:
-    """What has been collected, oldest entry first, with the job it paid for."""
+    """What has been collected, the latest money first, with the job it paid for."""
     payments = page.apply(
-        await repo.list_payments(
-            since or local_day(datetime.now(UTC)) - RECENT,
-            limit=page.fetch_limit,
-            after=page.after,
-        ),
+        await repo.list_payments(_recent(since), limit=page.fetch_limit, after=page.after),
         response,
+        lambda p: (p.received_on, p.created_at, p.id),
     )
     jobs = {j.id: j for j in await repo.get_jobs([p.job_id for p in payments])}
     return [

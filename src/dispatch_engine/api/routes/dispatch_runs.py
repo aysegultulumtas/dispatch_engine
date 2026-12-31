@@ -14,7 +14,7 @@ from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 from dispatch_engine.worker.tasks import enqueue_dispatch
 
 from ..deps import DispatchQueue, Repository
-from ..schemas import DispatchRunRead
+from ..schemas import DispatchRunRead, RunJob
 from ..security import require_staff
 
 log = structlog.get_logger(__name__)
@@ -69,6 +69,14 @@ async def list_dispatch_runs(
 @router.get("/{run_id}")
 async def get_dispatch_run(run_id: UUID, repo: Repository) -> DispatchRunRead:
     return DispatchRunRead.from_domain(await _run_or_404(repo, run_id))
+
+
+@router.get("/{run_id}/jobs")
+async def list_run_jobs(run_id: UUID, repo: Repository) -> list[RunJob]:
+    """The jobs the run mentions, booked or not, to put a title to their ids. One
+    removed since is left out."""
+    run = await _run_or_404(repo, run_id)
+    return [RunJob.from_domain(job) for job in await repo.get_jobs(list(run.job_ids()))]
 
 
 @router.get("/{run_id}/events", response_class=StreamingResponse)
