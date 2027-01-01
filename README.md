@@ -367,8 +367,9 @@ same device changes nothing.
 `domain/messages.py` decides which message fits a job and what it says; the web
 app only shows the link. A text is filled in from the job: `{müşteri}`, `{iş}`,
 `{teknisyen}`, `{gün}`, `{saat}`, `{varış}`, `{ücret}`, `{firma}`, `{telefon}`.
-A line asking for something unknown is left out whole, and a text with a field
-that does not exist is refused when it is saved.
+A line asking for something unknown is left out whole (if that leaves nothing,
+the standard text is used), and a text with a field that does not exist is
+refused when it is saved.
 
 - **The number** becomes `wa.me`'s: `0532 111 22 33`, `+90 532…` and `532…` are
   all `90532…`, a number from abroad keeps its country code, and a landline or

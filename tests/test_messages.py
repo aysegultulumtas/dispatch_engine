@@ -218,6 +218,14 @@ def test_the_firms_own_words_are_filled_in() -> None:
     )
 
 
+def test_wording_that_leaves_nothing_to_say_gives_way_to_the_standard() -> None:
+    """One line with everything on it, for a job whose price nobody was told."""
+    own = {MessageKind.APPOINTMENT: "{müşteri}, {gün} {saat}, {ücret}"}
+    firm = Company(FIRM.name, phone=FIRM.phone, messages=own)
+    assert text_of(booked(), company=firm) == text_of(booked())
+    assert text_of(booked(quoted_fee_kurus=85_000), company=firm).endswith("arası, 850 TL")
+
+
 def test_every_field_offered_can_be_filled_in() -> None:
     every = " ".join(f"{{{name}}}" for name in MESSAGE_FIELDS)
     firm = Company("Ada Klima", phone="0312 000 00 00", messages={MessageKind.ON_THE_WAY: every})
@@ -282,6 +290,8 @@ def test_no_arrival_without_both_ends_of_the_drive() -> None:
     no_base = Technician("Can", 5, frozenset({"kombi"}), id=ELIF.id)
     assert expected_arrival(nowhere, ELIF, [nowhere], at(13)) is None
     assert expected_arrival(somewhere, no_base, [somewhere], at(13)) is None
+    # Called off by the office between reading the job and reading the day.
+    assert expected_arrival(somewhere, ELIF, [], at(13)) is None
 
 
 # --- over the API ---

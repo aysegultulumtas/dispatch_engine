@@ -172,10 +172,10 @@ def expected_arrival(
     minutes. The drive is the one every plan counts: from their job before this one that
     day (`that_day` is all they have on it, this one included), else from home. None when
     either end of it is not on the map, and never before the hours promised."""
-    drive = legs_of([technician], {technician.id: that_day})[job.id].travel_minutes
-    if not drive:
+    leg = legs_of([technician], {technician.id: that_day}).get(job.id)
+    if leg is None or not leg.travel_minutes:  # no longer theirs, or no drive to tell
         return None
-    arrival = round_to_slot(left_at + timedelta(minutes=drive), up=True)
+    arrival = round_to_slot(left_at + timedelta(minutes=leg.travel_minutes), up=True)
     return max(arrival, job.window.start) if job.window else arrival
 
 
@@ -205,6 +205,6 @@ def message_for(
         "firma": company.name if company else None,
         "telefon": company.phone if company else None,
     }
-    own = company.messages if company else {}
-    text = _written(own.get(kind, STANDARD_MESSAGES[kind]), values)
+    own = company.messages.get(kind, "") if company else ""
+    text = _written(own, values) or _written(STANDARD_MESSAGES[kind], values)
     return CustomerMessage(kind, text, whatsapp_number(job.customer_phone))
