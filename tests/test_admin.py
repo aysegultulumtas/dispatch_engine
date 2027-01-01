@@ -30,6 +30,7 @@ from dispatch_engine.domain import (
     GeoPoint,
     Job,
     JobStatus,
+    Leave,
     MessageKind,
     Payment,
     PaymentMethod,
@@ -74,8 +75,19 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
     async with sessions() as session:
         repo = PostgresRepository(session, actor="planner@firma.test")
         tech = await repo.add_technician(
-            Technician(name="Elif", max_jobs=5, skills=frozenset({"kombi"}))
+            Technician(
+                name="Elif",
+                max_jobs=5,
+                skills=frozenset({"kombi"}),
+                break_start=time(12),
+                break_end=time(13),
+                days_off=frozenset({7}),
+            )
         )
+        taken_back = Leave(AT + timedelta(days=30), AT + timedelta(days=31))
+        for leave in (Leave(AT - timedelta(days=300), AT - timedelta(days=299)), taken_back):
+            await repo.add_leave(tech, leave)
+        await repo.delete_leave(taken_back)
         ahmet = await repo.add_customer(
             Customer(
                 name="Ahmet Yılmaz",
@@ -179,7 +191,14 @@ async def test_export_holds_everything_stored_and_no_password(
         "cihazlar.csv",
         "odemeler.csv",
         "hizmet-turleri.csv",
+        "izinler.csv",
     }
+    assert "Elif;kombi;5;08:00;17:00;12:00;13:00;Pazar;;evet;" in csv_of(files, "teknisyenler.csv")
+    leaves = csv_of(files, "izinler.csv").splitlines()
+    assert leaves[1:] == [  # past ones and those taken back as well
+        "Elif;2026-02-10 09:00;2026-02-11 09:00;",
+        "Elif;2027-01-06 09:00;2027-01-07 09:00;evet",
+    ]
     assert "Kombi bakımı;kombi;45;1150,00;" in csv_of(files, "hizmet-turleri.csv")
     assert "Söylenen ücret (TL)" in csv_of(files, "isler.csv")
     assert ";1100,00" in csv_of(files, "isler.csv")

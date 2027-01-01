@@ -1,10 +1,22 @@
 """Business-rule violations. The API layer maps these to HTTP 409 with `code`."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .models import Job
+
 
 class DomainError(Exception):
     """Base class for every rule the domain refuses to break."""
 
     code = "rule_violation"
+
+    def __init__(self, message: str, jobs: Sequence[Job] = ()) -> None:
+        super().__init__(message)
+        self.jobs = jobs  # the booked work standing in the way, when it is that
 
 
 class CapacityExceeded(DomainError):
@@ -29,6 +41,31 @@ class ScheduleConflict(DomainError):
     """The start time breaks the shift, the arrival window, or another booked job."""
 
     code = "schedule_conflict"
+
+
+class OnLeave(ScheduleConflict):
+    """The technician is away then: on leave, or it is their weekly day off."""
+
+    code = "on_leave"
+
+
+class OnBreak(ScheduleConflict):
+    """The job would run into the technician's daily break."""
+
+    code = "on_break"
+
+
+class BookedDuringLeave(DomainError):
+    """Work is booked while they would be away. It may go back to the queue if the
+    office says so; a customer may have been promised that time."""
+
+    code = "booked_during_leave"
+
+
+class UnderWayDuringLeave(DomainError):
+    """They have set off for, or are at, a job they would be away for."""
+
+    code = "under_way_during_leave"
 
 
 class HasBookedWork(DomainError):

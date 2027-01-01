@@ -25,6 +25,7 @@ from dispatch_engine.infra.orm import (
     DeviceRow,
     JobEventRow,
     JobRow,
+    LeaveRow,
     PaymentRow,
     ServiceTypeRow,
     TechnicianRow,
@@ -63,6 +64,7 @@ _PAYMENT_EVENTS = ("paid", "payment_removed")
 # Their note is a code the app wrote, not somebody's words.
 _CODED_EVENTS = (*_PAYMENT_EVENTS, "message_opened")
 _ROLE = {"admin": "Yönetici", "dispatcher": "Planlamacı", "technician": "Teknisyen"}
+_WEEKDAY = "Pazartesi Salı Çarşamba Perşembe Cuma Cumartesi Pazar".split()
 
 # A spreadsheet runs a cell that starts with = + - @ as a formula; phone numbers and
 # plain numbers are left as they are. The same rule as the UI's report export.
@@ -125,8 +127,8 @@ def _moment(value: datetime | None) -> str:
     return value.astimezone(OPERATING_TZ).strftime("%Y-%m-%d %H:%M") if value else ""
 
 
-def _clock(value: time) -> str:
-    return value.strftime("%H:%M")
+def _clock(value: time | None) -> str:
+    return value.strftime("%H:%M") if value else ""
 
 
 def _place(lat: float | None, lng: float | None) -> str:
@@ -414,6 +416,9 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 "En fazla iş",
                 "Mesai başlangıcı",
                 "Mesai bitişi",
+                "Mola başlangıcı",
+                "Mola bitişi",
+                "Haftalık izin",
                 "Konum",
                 "Çalışıyor",
                 "Silindi",
@@ -425,11 +430,27 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     t.max_jobs,
                     _clock(t.shift_start),
                     _clock(t.shift_end),
+                    _clock(t.break_start),
+                    _clock(t.break_end),
+                    ", ".join(_WEEKDAY[day - 1] for day in t.days_off),
                     _place(t.home_lat, t.home_lng),
                     _yes(t.active),
                     _yes(t.deleted_at),
                 ]
                 for t in technicians
+            ),
+        )
+        leaves = (await session.execute(select(LeaveRow).order_by(LeaveRow.starts_at))).scalars()
+        files["izinler.csv"] = _csv(
+            ["Teknisyen", "Başlangıç", "Bitiş", "Silindi"],
+            (
+                [
+                    names[leave.technician_id],
+                    _moment(leave.starts_at),
+                    _moment(leave.ends_at),
+                    _yes(leave.deleted_at),
+                ]
+                for leave in leaves
             ),
         )
         services = (

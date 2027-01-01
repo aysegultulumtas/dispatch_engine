@@ -39,6 +39,7 @@ from .routes import (
     service_types,
     technicians,
 )
+from .schemas import JobInTheWay
 from .security import TRUSTED_ORIGINS, expected_api_key
 
 log = structlog.get_logger(__name__)
@@ -125,8 +126,13 @@ def create_app() -> FastAPI:
     @app.exception_handler(DomainError)
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
         # Rule violations conflict with current state (409); client typos are 422.
-        # `code` is stable and machine-readable; `detail` is for people.
-        return JSONResponse(status_code=409, content={"detail": str(exc), "code": exc.code})
+        # `code` is stable and machine-readable; `detail` is for people. `jobs` is there
+        # when booked work is what stands in the way, so that it can be found and moved.
+        content: dict[str, object] = {"detail": str(exc), "code": exc.code}
+        if exc.jobs:
+            in_the_way = [JobInTheWay.from_domain(job) for job in exc.jobs]
+            content["jobs"] = [job.model_dump(mode="json") for job in in_the_way]
+        return JSONResponse(status_code=409, content=content)
 
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:

@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -34,6 +34,7 @@ from dispatch_engine.domain import (
     Job,
     JobEventKind,
     JobStatus,
+    Leave,
     MessageKind,
     Payment,
     PaymentMethod,
@@ -46,6 +47,7 @@ from dispatch_engine.domain import (
     Unplaced,
     UnplacedReason,
     day_bounds,
+    local_day,
 )
 from dispatch_engine.infra.accounts import (
     Account,
@@ -56,7 +58,7 @@ from dispatch_engine.infra.accounts import (
 )
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.idempotency import PostgresIdempotencyStore
-from dispatch_engine.infra.orm import JobRow
+from dispatch_engine.infra.orm import JobRow, LeaveRow
 from dispatch_engine.infra.postgres import PostgresRepository
 
 TEST_DATABASE_URL = os.environ.get(
@@ -898,3 +900,95 @@ async def test_two_collections_at_once_take_the_money_once(session: AsyncSession
 
     assert sorted(r.status_code for r in responses) == [201, 409]
     assert len(await PostgresRepository(session, actor="test").list_job_payments(job.id)) == 1
+
+
+async def test_time_off_is_stored_and_what_is_over_is_left_out(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    today, tomorrow = day_bounds(local_day(datetime.now(UTC)))
+    over = Leave(today - timedelta(days=3), today)
+    this_morning = Leave(today, today + timedelta(hours=1))  # shown until the day is done
+    next_week = Leave(tomorrow + timedelta(days=7), tomorrow + timedelta(days=9))
+    ada = await repo.add_technician(
+        Technician(
+            name="Ada",
+            max_jobs=4,
+            skills=frozenset({"x"}),
+            break_start=time(12),
+            break_end=time(12, 45),
+            days_off=frozenset({6, 7}),
+        )
+    )
+    for leave in (next_week, over, this_morning):
+        await repo.add_leave(ada, leave)
+    await repo.commit()
+
+    stored = await repo.get_technician(ada.id)
+    assert stored is not None
+    assert (stored.break_start, stored.break_end) == (time(12), time(12, 45))
+    assert stored.days_off == frozenset({6, 7})
+    assert stored.leaves == [this_morning, next_week]
+
+    await repo.delete_leave(next_week)
+    await repo.commit()
+    [listed] = await repo.list_technicians()
+    assert listed.leaves == [this_morning]
+    # Nothing is gone for good: what was over and what was taken back are both still there.
+    rows = {row.id: row.deleted_at for row in (await session.execute(select(LeaveRow))).scalars()}
+    assert {id_: at_ is not None for id_, at_ in rows.items()} == {
+        over.id: False,
+        this_morning.id: False,
+        next_week.id: True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "constraint"),
+    [
+        ("break_start = '12:00'", "break_is_inside_shift"),
+        ("break_start = '07:00', break_end = '09:00'", "break_is_inside_shift"),
+        ("days_off = '{0}'", "days_off_are_weekdays"),
+    ],
+)
+async def test_the_database_refuses_impossible_hours(
+    session: AsyncSession, change: str, constraint: str
+) -> None:
+    repo = PostgresRepository(session, actor="test")
+    await repo.add_technician(Technician(name="Ada", max_jobs=1, skills=frozenset({"x"})))
+    with pytest.raises(IntegrityError, match=constraint):
+        await session.execute(text(f"UPDATE technicians SET {change}"))
+
+
+async def test_leave_and_a_booking_at_once_cannot_both_win(session: AsyncSession) -> None:
+    """One planner gives Ada the day off while another drops a job on it. Without the
+    lock both would read a day that suits them, and she would be booked while away."""
+    repo = PostgresRepository(session, actor="test")
+    ada = await repo.add_technician(Technician(name="Ada", max_jobs=5, skills=frozenset({"x"})))
+    jobs = [await repo.add_job(Job(title=f"J{i}", skill="x")) for i in range(4)]
+    await repo.commit()
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    today = local_day(datetime.now(UTC))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        for n, job in enumerate(jobs, start=1):  # a new day each time: either may win the race
+            opens, closes = day_bounds(today + timedelta(days=n))
+            booking = {
+                "technician_id": str(ada.id),
+                "scheduled_start": (opens + timedelta(hours=9)).isoformat(),
+            }
+            leave = {"starts_at": opens.isoformat(), "ends_at": closes.isoformat()}
+            on_leave, booked = await asyncio.gather(
+                client.post(f"/v1/technicians/{ada.id}/leaves", json=leave),
+                client.post(f"/v1/jobs/{job.id}/assign", json=booking),
+            )
+            assert sorted([on_leave.status_code // 100, booked.status_code // 100]) == [2, 4]
+            loser = on_leave if on_leave.status_code == 409 else booked
+            assert loser.json()["code"] in ("booked_during_leave", "on_leave")

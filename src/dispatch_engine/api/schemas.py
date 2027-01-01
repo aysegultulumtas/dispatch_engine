@@ -32,6 +32,7 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobReport,
     JobStatus,
+    Leave,
     MessageKind,
     MoneySummary,
     Payment,
@@ -44,6 +45,8 @@ from dispatch_engine.domain import (
     Technician,
     TimeWindow,
     UnplacedReason,
+    day_bounds,
+    local_day,
     own_wording,
 )
 from dispatch_engine.infra.accounts import MIN_PASSWORD, Account, Role
@@ -107,15 +110,20 @@ class TechnicianCreate(RequestModel):
     home_lng: Longitude | None = None
     shift_start: time = time(8, 0)
     shift_end: time = time(17, 0)
+    break_start: time | None = None  # a daily break inside the shift; both or neither
+    break_end: time | None = None
+    days_off: list[int] = []  # every week: 1 is Monday, 7 is Sunday
     active: bool = True
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         _both_or_neither(self.home_lat, self.home_lng, "home_lat and home_lng")
-        if self.shift_start.tzinfo or self.shift_end.tzinfo:
-            raise ValueError("shift times are wall-clock times, without an offset")
+        hours = (self.shift_start, self.shift_end, self.break_start, self.break_end)
+        if any(at is not None and at.tzinfo for at in hours):
+            raise ValueError("shift and break times are wall-clock times, without an offset")
         if self.shift_end <= self.shift_start:
             raise PydanticCustomError("shift_order", "shift_end must be after shift_start")
+        self.to_domain()  # which refuses a break outside the shift and an eighth weekday
         return self
 
     def to_domain(self) -> Technician:
@@ -128,8 +136,41 @@ class TechnicianCreate(RequestModel):
             else None,
             shift_start=self.shift_start,
             shift_end=self.shift_end,
+            break_start=self.break_start,
+            break_end=self.break_end,
+            days_off=frozenset(self.days_off),
             active=self.active,
         )
+
+
+class LeaveCreate(RequestModel):
+    """Time off, whole days from midnight to midnight. Work booked for that time stops it
+    (409, naming the jobs) unless `release_jobs` lets that work go back to the queue."""
+
+    starts_at: Moment
+    ends_at: Moment
+    release_jobs: bool = False
+
+    @model_validator(mode="after")
+    def _ahead(self) -> Self:
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at")
+        if self.ends_at <= day_bounds(local_day(datetime.now(UTC)))[0]:
+            raise ValueError("this was over before today")
+        return self
+
+    def to_domain(self) -> Leave:
+        return Leave(self.starts_at, self.ends_at)
+
+
+class LeaveRead(BaseModel):
+    id: UUID
+    starts_at: datetime
+    ends_at: datetime
+
+    @classmethod
+    def from_domain(cls, leave: Leave) -> "LeaveRead":
+        return cls(id=leave.id, starts_at=leave.start, ends_at=leave.end)
 
 
 class TechnicianRead(BaseModel):
@@ -142,6 +183,10 @@ class TechnicianRead(BaseModel):
     home_lng: float | None
     shift_start: time
     shift_end: time
+    break_start: time | None
+    break_end: time | None
+    days_off: list[int]
+    leaves: list[LeaveRead]  # in order; not what was over before today
     active: bool
 
     @classmethod
@@ -156,6 +201,10 @@ class TechnicianRead(BaseModel):
             home_lng=t.home.lng if t.home else None,
             shift_start=t.shift_start,
             shift_end=t.shift_end,
+            break_start=t.break_start,
+            break_end=t.break_end,
+            days_off=sorted(t.days_off),
+            leaves=[LeaveRead.from_domain(leave) for leave in t.leaves],
             active=t.active,
         )
 
@@ -615,6 +664,18 @@ class JobRead(BaseModel):
             paid_kurus=j.paid_kurus,
             created_at=j.created_at,
         )
+
+
+class JobInTheWay(BaseModel):
+    """Booked work that a refused change ran into."""
+
+    id: UUID
+    title: str
+    scheduled_start: datetime | None
+
+    @classmethod
+    def from_domain(cls, j: Job) -> "JobInTheWay":
+        return cls(id=j.id, title=j.title, scheduled_start=j.scheduled_start)
 
 
 class MyJobRead(JobRead):

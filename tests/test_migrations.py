@@ -3,6 +3,7 @@
 back and forward; that says nothing about what happens to the data."""
 
 import asyncio
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -154,3 +155,46 @@ def test_undoing_messages_leaves_a_history_the_older_code_can_read(alembic: Conf
 
     command.upgrade(alembic, "head")  # the standard texts again
     assert run(sa.text("SELECT messages FROM company"))[0][0][0] == {}
+
+
+def test_undoing_time_off_keeps_the_team_and_the_runs_readable(alembic: Config) -> None:
+    """The older code cannot read a reason it does not know: one run left with it would
+    break the whole list of runs."""
+    command.upgrade(alembic, "9c4d7d88ea30")
+    ada, run_id = uuid4(), uuid4()
+    run(
+        sa.text(
+            "INSERT INTO technicians (id, name, max_jobs, skills) VALUES (:id, 'Ada', 5, '{x}')"
+        ).bindparams(id=ada)
+    )
+
+    command.upgrade(alembic, "head")
+    hours = sa.text("SELECT break_start, break_end, days_off FROM technicians")
+    assert list(run(hours)[0][0]) == [None, None, []]  # nobody's hours change on their own
+    unplaced = [
+        {"job_id": "1", "reason": "no_skill", "detail": "a", "blocking_job_ids": []},
+        {"job_id": "2", "reason": "on_leave", "detail": "b", "blocking_job_ids": []},
+        {"job_id": "3", "reason": "fully_booked", "detail": "c", "blocking_job_ids": ["9"]},
+    ]
+    run(
+        sa.text(
+            "UPDATE technicians SET break_start = '12:00', break_end = '13:00', days_off = '{7}'"
+        ),
+        sa.text(
+            "INSERT INTO technician_leaves (id, technician_id, starts_at, ends_at)"
+            " VALUES (:id, :ada, now(), now() + interval '1 day')"
+        ).bindparams(id=uuid4(), ada=ada),
+        sa.text(
+            "INSERT INTO dispatch_runs (id, status, assignments, report)"
+            " VALUES (:id, 'succeeded', '[]', CAST(:report AS jsonb))"
+        ).bindparams(id=run_id, report=json.dumps({"considered": 3, "unplaced": unplaced})),
+    )
+
+    command.downgrade(alembic, "9c4d7d88ea30")
+    [[report]], people = run(
+        sa.text("SELECT report FROM dispatch_runs"), sa.text("SELECT name FROM technicians")
+    )
+    unplaced[1]["reason"] = "outside_shifts"
+    assert report == {"considered": 3, "unplaced": unplaced}
+    assert [name for (name,) in people] == ["Ada"]
+    command.upgrade(alembic, "head")

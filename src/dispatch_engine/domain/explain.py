@@ -2,16 +2,17 @@
 
 Every job a run looked at and did not place gets one reason, checked in the
 order a dispatcher would ask: is anyone able to do this at all, is it already
-too late, is everyone who could do it full, does anyone even work then, and
-only then "the day is booked up" with the bookings that took the time. These
-are deterministic checks against the final schedule, not a guess about what
-the solver was thinking, so the same run always explains itself the same way.
+too late, is everyone who could do it full, is whoever could do it on leave,
+does anyone even work then, and only then "the day is booked up" with the
+bookings that took the time. These are deterministic checks against the final
+schedule, not a guess about what the solver was thinking, so the same run always
+explains itself the same way.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
@@ -60,6 +61,7 @@ class UnplacedReason(StrEnum):
     NO_SKILL = "no_skill"
     WINDOW_PASSED = "window_passed"
     AT_CAPACITY = "at_capacity"
+    ON_LEAVE = "on_leave"
     OUTSIDE_SHIFTS = "outside_shifts"
     FULLY_BOOKED = "fully_booked"
     NOT_FITTED = "not_fitted"  # free time exists on paper, but not with the drives around it
@@ -104,18 +106,31 @@ def explain_unplaced(
             UnplacedReason.WINDOW_PASSED,
             f"The arrival window closed at {local_clock(job.window.end)}.",
         )
-    if not any(t.has_capacity() for t in skilled):
+    working = [t for t in skilled if earliest_start(t, job, [], not_before) is not None]
+    if not any(t.has_capacity() for t in working or skilled):
         return Unplaced(
             job.id,
             UnplacedReason.AT_CAPACITY,
             f"Every {job.skill} technician already holds their maximum of open jobs.",
         )
-    if all(earliest_start(t, job, [], not_before) is None for t in skilled):
+    if not working:
         when = (
             f"{local_clock(job.window.start)}–{local_clock(job.window.end)}"
             if job.window
             else "the next days"
         )
+        away = [
+            t.name
+            for t in skilled
+            if earliest_start(replace(t, leaves=[], days_off=frozenset()), job, [], not_before)
+        ]
+        if away:
+            return Unplaced(
+                job.id,
+                UnplacedReason.ON_LEAVE,
+                f"{' and '.join(away)} {'is' if len(away) == 1 else 'are'} on leave during "
+                f"{when}, and no other {job.skill} technician works then.",
+            )
         return Unplaced(
             job.id,
             UnplacedReason.OUTSIDE_SHIFTS,
@@ -124,7 +139,7 @@ def explain_unplaced(
         )
     blockers = tuple(
         other.id
-        for t in skilled
+        for t in working
         for other in booked.get(t.id, ())
         if job.window is None
         or (
@@ -149,7 +164,8 @@ def explain_unplaced(
     return Unplaced(
         job.id,
         UnplacedReason.FULLY_BOOKED,
-        f"All {len(skilled)} {job.skill} technician{'s' if len(skilled) != 1 else ''} are booked "
-        f"through {when} ({len(blockers)} job{'s' if len(blockers) != 1 else ''} already there).",
+        f"All {len(working)} {job.skill} technician{'s' if len(working) != 1 else ''} at work are "
+        f"booked through {when} "
+        f"({len(blockers)} job{'s' if len(blockers) != 1 else ''} already there).",
         blockers,
     )

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from .exceptions import (
+    BookedDuringLeave,
     CapacityExceeded,
     ChargedUnderWarranty,
     CustomerHasOpenJobs,
@@ -20,13 +21,13 @@ from .exceptions import (
     JobHasPayments,
     NoFeeToCollect,
     PaymentExceedsBalance,
-    ScheduleConflict,
     ServiceTypeExists,
     SkillMismatch,
     TechnicianUnavailable,
+    UnderWayDuringLeave,
 )
 from .geo import GeoPoint
-from .scheduling import add_months, check_fit, local_clock, local_day, shift_bounds
+from .scheduling import add_months, check_fit, local_clock, misfits
 from .skills import match_key
 
 if TYPE_CHECKING:
@@ -480,6 +481,22 @@ class JobEvent:
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
+@dataclass(frozen=True)
+class Leave:
+    """Hours or whole days a technician is away. Why is never asked: that somebody is
+    ill is health data, and the plan only needs to know when."""
+
+    start: datetime
+    end: datetime
+    id: UUID = field(default_factory=uuid4)
+
+    def __post_init__(self) -> None:
+        if self.start.tzinfo is None or self.end.tzinfo is None:
+            raise ValueError("leave must be timezone-aware")
+        if self.end <= self.start:
+            raise ValueError("leave must end after it starts")
+
+
 @dataclass
 class Technician:
     """A worker with skills, a daily shift, a home base and a cap on open jobs."""
@@ -491,6 +508,10 @@ class Technician:
     home: GeoPoint | None = None
     shift_start: time = time(8, 0)
     shift_end: time = time(17, 0)
+    break_start: time | None = None  # the same break every working day; None: no break
+    break_end: time | None = None
+    days_off: frozenset[int] = frozenset()  # every week; Monday is 1 and Sunday 7
+    leaves: list[Leave] = field(default_factory=list)  # in order; those over are left out
     active: bool = True
     job_ids: list[UUID] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -498,6 +519,13 @@ class Technician:
     def __post_init__(self) -> None:
         if self.shift_end <= self.shift_start:
             raise ValueError("shift must end after it starts (overnight shifts are not supported)")
+        if (self.break_start is None) != (self.break_end is None):
+            raise ValueError("a break needs both its start and its end")
+        if self.break_start is not None and self.break_end is not None:
+            if not self.shift_start <= self.break_start < self.break_end <= self.shift_end:
+                raise ValueError("the break must be inside the shift")
+        if not self.days_off <= frozenset(range(1, 8)):
+            raise ValueError("days off are numbered 1 (Monday) to 7 (Sunday)")
 
     @property
     def load(self) -> int:
@@ -511,23 +539,44 @@ class Technician:
             raise SkillMismatch(f"{self.name} has booked work needing {', '.join(sorted(missing))}")
         if len(open_jobs) > updated.max_jobs:
             raise CapacityExceeded(f"{self.name} already holds {len(open_jobs)} jobs")
-        for job in open_jobs:
-            start, end = job.scheduled_start, job.scheduled_end
-            if start is None or end is None:
-                continue
-            shift_start, shift_end = shift_bounds(updated, local_day(start))
-            if start < shift_start or end > shift_end:
-                raise ScheduleConflict(
-                    f"'{job.title}' at {local_clock(start)}–{local_clock(end)} "
-                    "would fall outside the new shift"
-                )
+        if out := misfits(replace(updated, leaves=self.leaves), open_jobs):
+            job, conflict = out[0]
+            assert job.scheduled_start is not None and job.scheduled_end is not None
+            raise type(conflict)(
+                f"'{job.title}' is booked {local_clock(job.scheduled_start)}–"
+                f"{local_clock(job.scheduled_end)}: {conflict}",
+                [job for job, _ in out],
+            )
         self.name = updated.name
         self.max_jobs = updated.max_jobs
         self.skills = updated.skills
         self.home = updated.home
         self.shift_start = updated.shift_start
         self.shift_end = updated.shift_end
+        self.break_start = updated.break_start
+        self.break_end = updated.break_end
+        self.days_off = updated.days_off
         self.active = updated.active
+
+    def go_on_leave(
+        self, leave: Leave, open_jobs: Sequence[Job], release: bool = False
+    ) -> list[Job]:
+        """Note the leave. Work booked for that time stops it, unless it may go back to
+        the queue (`release`); work they have set off for always does. Returns what went
+        back: also a job next to the leave that could no longer be driven to in time."""
+        leaves = sorted([*self.leaves, leave], key=lambda each: each.start)
+        booked = [job for job, _ in misfits(replace(self, leaves=leaves), open_jobs)]
+        if under_way := [job for job in booked if job.status is not JobStatus.ASSIGNED]:
+            raise UnderWayDuringLeave(
+                f"{self.name} has already set off for '{under_way[0].title}'", under_way
+            )
+        if booked and not release:
+            raise BookedDuringLeave(f"{self.name} has {len(booked)} job(s) booked then", booked)
+        for job in booked:
+            job.unassign()
+            self.release(job)
+        self.leaves = leaves
+        return booked
 
     def ensure_removable(self, open_jobs: Sequence[Job]) -> None:
         if open_jobs:

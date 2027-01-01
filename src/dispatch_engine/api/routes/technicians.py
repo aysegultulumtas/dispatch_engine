@@ -17,6 +17,8 @@ from ..deps import Repository, spellings_in_use
 from ..pagination import PageParams
 from ..schemas import (
     ImportResult,
+    LeaveCreate,
+    LeaveRead,
     TechnicianCreate,
     TechnicianLoginRead,
     TechnicianLoginSet,
@@ -111,6 +113,29 @@ async def delete_technician(technician_id: UUID, repo: Repository) -> None:
     technician, open_jobs = await _locked(repo, technician_id)
     technician.ensure_removable(open_jobs)
     await repo.delete_technician(technician)
+    await repo.commit()
+
+
+@router.post("/{technician_id}/leaves", status_code=status.HTTP_201_CREATED)
+async def add_leave(technician_id: UUID, payload: LeaveCreate, repo: Repository) -> LeaveRead:
+    """Keep work away from a technician for a while."""
+    technician, open_jobs = await _locked(repo, technician_id)
+    leave = payload.to_domain()
+    for job in technician.go_on_leave(leave, open_jobs, release=payload.release_jobs):
+        await repo.update_job(job)
+    await repo.add_leave(technician, leave)
+    await repo.commit()
+    return LeaveRead.from_domain(leave)
+
+
+@router.delete("/{technician_id}/leaves/{leave_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_leave(technician_id: UUID, leave_id: UUID, repo: Repository) -> None:
+    """Take leave back. Work that went to the queue for it stays there."""
+    technician, _ = await _locked(repo, technician_id)
+    leave = next((each for each in technician.leaves if each.id == leave_id), None)
+    if leave is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="leave not found")
+    await repo.delete_leave(leave)
     await repo.commit()
 
 

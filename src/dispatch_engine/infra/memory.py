@@ -22,6 +22,7 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobReport,
     JobStatus,
+    Leave,
     MessageKind,
     MoneySummary,
     Payment,
@@ -33,6 +34,7 @@ from dispatch_engine.domain import (
     ServiceType,
     Span,
     Technician,
+    day_bounds,
     last_days,
     local_day,
 )
@@ -107,11 +109,14 @@ class InMemoryRepository:
     async def commit(self) -> None:
         pass
 
-    def _with_open_jobs(self, technician: Technician) -> Technician:
-        # Same derivation as the Postgres row mapping: the slot count comes from the jobs.
+    def _as_read(self, technician: Technician) -> Technician:
+        # Same derivation as the Postgres row mapping: the slot count comes from the jobs,
+        # and leave that was over before today is left out.
         technician.job_ids = [
             j.id for j in self._jobs.values() if j.technician_id == technician.id and j.is_open
         ]
+        today, _ = day_bounds(local_day(datetime.now(UTC)))
+        technician.leaves = [leave for leave in technician.leaves if leave.end > today]
         return technician
 
     async def add_technician(self, technician: Technician) -> Technician:
@@ -122,13 +127,13 @@ class InMemoryRepository:
         self, technician_id: UUID, *, for_update: bool = False
     ) -> Technician | None:
         technician = self._technicians.get(technician_id)
-        return self._with_open_jobs(technician) if technician else None
+        return self._as_read(technician) if technician else None
 
     async def list_technicians(
         self, limit: int | None = None, after: Keyset | None = None, *, for_update: bool = False
     ) -> list[Technician]:
         page = _page(self._technicians.values(), limit, after, by_created)
-        return [self._with_open_jobs(t) for t in page]
+        return [self._as_read(t) for t in page]
 
     async def update_technician(self, technician: Technician) -> None:
         self._technicians[technician.id] = technician
@@ -137,6 +142,13 @@ class InMemoryRepository:
         del self._technicians[technician.id]
         if self._accounts is not None:
             self._accounts.close_technician(technician.id)
+
+    async def add_leave(self, technician: Technician, leave: Leave) -> None:
+        self._technicians[technician.id] = technician  # which carries it already
+
+    async def delete_leave(self, leave: Leave) -> None:
+        for technician in self._technicians.values():
+            technician.leaves = [kept for kept in technician.leaves if kept.id != leave.id]
 
     async def add_customer(self, customer: Customer) -> Customer:
         self._customers[customer.id] = customer

@@ -11,6 +11,7 @@ asyncio.run() call instead of an async test + fixture."""
 
 import asyncio
 import os
+import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +28,11 @@ from dispatch_engine.domain import (
     DispatchRunStatus,
     Job,
     JobStatus,
+    Leave,
     Technician,
+    UnplacedReason,
+    day_bounds,
+    local_day,
 )
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -223,3 +228,59 @@ def test_a_run_reads_only_what_waits_and_what_is_booked(monkeypatch: pytest.Monk
     asyncio.run(_assert_and_drop(job_id, tech_id, run_id))
     assert job_id in seen
     assert not seen & history
+
+
+async def _two_weeks_off(tech_id: UUID) -> None:
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+        repo = PostgresRepository(s, actor="test")
+        ada = await repo.get_technician(tech_id, for_update=True)
+        assert ada is not None
+        today, _ = day_bounds(local_day(datetime.now(UTC)))
+        leave = Leave(today, today + timedelta(days=14))
+        ada.go_on_leave(leave, [])
+        await repo.add_leave(ada, leave)
+        await repo.commit()
+    await engine.dispose()
+
+
+async def _left_waiting(run_id: UUID, job_id: UUID) -> tuple[JobStatus, UnplacedReason, str]:
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+        repo = PostgresRepository(s, actor="test")
+        run, job = await repo.get_dispatch_run(run_id), await repo.get_job(job_id)
+        assert run is not None and run.report is not None and job is not None
+        assert (run.status, run.assignments) == (DispatchRunStatus.SUCCEEDED, [])
+        [left] = run.report.unplaced
+        assert left.job_id == job_id
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+    return job.status, left.reason, left.detail
+
+
+def test_leave_given_while_a_run_is_planning_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan is made on a snapshot, which takes a while; what changed meanwhile is
+    looked at again before anything is saved."""
+    try:
+        redis.Redis.from_url(REDIS_URL).ping()
+    except redis.RedisError as exc:
+        _unreachable(str(exc))
+    monkeypatch.setattr("dispatch_engine.worker.tasks.DATABASE_URL", TEST_DATABASE_URL)
+    tech_id, job_id, run_id = asyncio.run(_seed())
+    real = DispatchEngine.dispatch_all
+
+    def overtaken(self: DispatchEngine, *args: Any, **kwargs: Any) -> Any:
+        plan = real(self, *args, **kwargs)
+        assert len(plan.assignments) == 1
+        office = threading.Thread(target=lambda: asyncio.run(_two_weeks_off(tech_id)))
+        office.start()
+        office.join()
+        return plan
+
+    monkeypatch.setattr(DispatchEngine, "dispatch_all", overtaken)
+    run_dispatch(str(run_id))
+
+    status, reason, detail = asyncio.run(_left_waiting(run_id, job_id))
+    assert (status, reason) == (JobStatus.PENDING, UnplacedReason.CHANGED_DURING_RUN)
+    assert "Ada is on leave" in detail

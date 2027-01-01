@@ -19,7 +19,7 @@ from dispatch_engine.api.deps import get_db_session
 from dispatch_engine.api.ratelimit import rate_limit
 from dispatch_engine.demo import __main__ as demo_cli
 from dispatch_engine.demo.seed import demo_loaded_at, demo_service_types, reset_demo
-from dispatch_engine.domain import OPERATING_TZ, ServiceType
+from dispatch_engine.domain import OPERATING_TZ, Leave, ServiceType, day_bounds
 from dispatch_engine.infra.db import Base
 from dispatch_engine.infra.orm import AccountRow, CompanyRow, ServiceTypeRow
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -92,7 +92,11 @@ async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: Asy
         await reset_demo(session, datetime.now(OPERATING_TZ).date())
         first = await demo_loaded_at(session)
         visitors = ServiceType("Anything a visitor typed", "hvac")
-        await PostgresRepository(session, actor="test").add_service_type(visitors)
+        repo = PostgresRepository(session, actor="test")
+        await repo.add_service_type(visitors)
+        someone = (await repo.list_technicians())[0]
+        midnight, _ = day_bounds(datetime.now(OPERATING_TZ).date() + timedelta(days=3))
+        await repo.add_leave(someone, Leave(midnight, midnight + timedelta(days=1)))
         await session.commit()  # end the read so the next load time is a new transaction's
 
         done = await client.post("/v1/admin/demo/reset")

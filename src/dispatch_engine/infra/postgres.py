@@ -49,6 +49,7 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobReport,
     JobStatus,
+    Leave,
     MessageKind,
     MoneySummary,
     Payment,
@@ -78,6 +79,7 @@ from .orm import (
     DispatchRunRow,
     JobEventRow,
     JobRow,
+    LeaveRow,
     PaymentRow,
     ServiceTypeRow,
     TechnicianRow,
@@ -111,6 +113,10 @@ def _technician_to_domain(row: TechnicianRow) -> Technician:
         else None,
         shift_start=row.shift_start,
         shift_end=row.shift_end,
+        break_start=row.break_start,
+        break_end=row.break_end,
+        days_off=frozenset(row.days_off),
+        leaves=[Leave(leave.starts_at, leave.ends_at, id=leave.id) for leave in row.leaves],
         active=row.active,
         job_ids=[j.id for j in row.jobs],  # the open ones: see _technicians
         created_at=row.created_at,
@@ -275,6 +281,9 @@ def _write_technician(row: TechnicianRow, technician: Technician) -> None:
     row.home_lng = technician.home.lng if technician.home else None
     row.shift_start = technician.shift_start
     row.shift_end = technician.shift_end
+    row.break_start = technician.break_start
+    row.break_end = technician.break_end
+    row.days_off = sorted(technician.days_off)
     row.active = technician.active
 
 
@@ -376,7 +385,11 @@ def _technicians() -> Select[tuple[TechnicianRow]]:
     # raise MissingGreenlet under asyncio. Only the open ones: every booking and
     # every screen reads the team, and a technician's past only grows.
     held = selectinload(TechnicianRow.jobs.and_(JobRow.status.in_(_OPEN)))
-    return select(TechnicianRow).options(held).where(TechnicianRow.deleted_at.is_(None))
+    today, _ = day_bounds(local_day(datetime.now(UTC)))
+    away = selectinload(
+        TechnicianRow.leaves.and_(LeaveRow.deleted_at.is_(None), LeaveRow.ends_at > today)
+    )
+    return select(TechnicianRow).options(held, away).where(TechnicianRow.deleted_at.is_(None))
 
 
 def _customers() -> Select[tuple[CustomerRow]]:
@@ -500,6 +513,25 @@ class PostgresRepository:
         await self._session.execute(
             update(AccountRow).where(AccountRow.technician_id == technician.id).values(active=False)
         )
+
+    async def add_leave(self, technician: Technician, leave: Leave) -> None:
+        await self.lock_writes()
+        self._session.add(
+            LeaveRow(
+                id=leave.id,
+                technician_id=technician.id,
+                starts_at=leave.start,
+                ends_at=leave.end,
+            )
+        )
+        await self._session.flush()
+
+    async def delete_leave(self, leave: Leave) -> None:
+        await self.lock_writes()
+        row = await self._session.get(LeaveRow, leave.id)
+        if row is None:
+            raise ValueError(f"leave {leave.id} not found")
+        row.deleted_at = datetime.now(UTC)
 
     async def add_customer(self, customer: Customer) -> Customer:
         await self.lock_writes()

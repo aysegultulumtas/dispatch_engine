@@ -31,8 +31,12 @@ a switch in the header.
   is about to close or has been missed.
 - A timeline per technician, and a map of jobs and technician bases.
 - Drag a job onto a technician and a time. The server checks skill, job limit,
-  shift, arrival window and drive time from the previous job. A rejected move
-  snaps back with the server's reason.
+  shift, time off, arrival window and drive time from the previous job. A
+  rejected move snaps back with the server's reason.
+- Each technician's hours: shift, daily break, weekly days off, and leave of
+  whole days or a few hours. Nothing is booked in time off, by hand or by the
+  optimizer. If a new leave runs into booked work, the app lists the jobs and
+  offers to send them back to the queue. Why somebody is away is never asked.
 - **Optimize** books every waiting job in one go, then explains the result:
   why each job landed where it did, and why the rest is still waiting.
 - Changes made elsewhere (another dispatcher, a technician in the field) show
@@ -196,7 +200,7 @@ worker/   batch dispatch runs, hourly maintenance sweep, twice-daily demo reset
 
 ## Quality
 
-- **Backend:** about 400 tests, run in CI against real PostgreSQL and Redis
+- **Backend:** over 500 tests, run in CI against real PostgreSQL and Redis
   (concurrency, sessions, idempotency, optimizer invariants on random
   scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
 - **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
@@ -287,9 +291,11 @@ the root so probes never depend on an API version.
 
 | Method | Path                            | Notes                                           |
 | ------ | ------------------------------- | ----------------------------------------------- |
-| POST   | `/v1/technicians`               | `{name, max_jobs, skills[], shift_start?, shift_end?, home_lat?, home_lng?}` |
-| GET    | `/v1/technicians`               | includes current `load`; paginated              |
+| POST   | `/v1/technicians`               | `{name, max_jobs, skills[], shift_start?, shift_end?, break_start?, break_end?, days_off?[], home_lat?, home_lng?}`; `days_off` are weekdays, 1 (Monday) to 7 |
+| GET    | `/v1/technicians`               | includes current `load` and `leaves`; paginated |
 | PUT    | `/v1/technicians/{id}`          | replace the details; `409` if booked work would break |
+| POST   | `/v1/technicians/{id}/leaves`   | `{starts_at, ends_at, release_jobs?}`; `409` naming the `jobs` booked then, unless `release_jobs` sends them back to the queue |
+| DELETE | `/v1/technicians/{id}/leaves/{leave_id}` | take leave back                        |
 | DELETE | `/v1/technicians/{id}`          | only with nothing booked; ends their sign-in    |
 | GET    | `/v1/technicians/{id}/login`    | the address they sign in with, or `null`        |
 | PUT    | `/v1/technicians/{id}/login`    | `{email, password}`; give or reset their sign-in, ending their sessions |
@@ -350,12 +356,21 @@ the root so probes never depend on an API version.
 A job's lifecycle is `pending → assigned → en_route → on_site → completed`,
 with `cancelled` reachable from any open state. Assigning checks, on the
 server and in one transaction: skill, the technician's open-job cap, their
-shift, the customer's arrival window, and overlap with their other jobs with
-drive time in between (haversine distance, road factor 1.3, 25 km/h). A
-violation is `409 {"detail": "<why>", "code": "<rule>"}`. Concurrent
+shift and time off, the customer's arrival window, and overlap with their other
+jobs with drive time in between (haversine distance, road factor 1.3, 25 km/h).
+A violation is `409 {"detail": "<why>", "code": "<rule>"}`. Concurrent
 assignments lock the technician's row, so two dispatchers can never book the
-same hour twice. Times are stored in UTC; shifts are wall-clock times in the
-operating timezone (Europe/Istanbul).
+same hour twice. Times are stored in UTC; shifts and breaks are wall-clock times
+in the operating timezone (Europe/Istanbul).
+
+Time off is a weekly day off, leave from one moment to another, or the daily
+break. No minute of a job may fall in it, and a drive next to it is not taken out
+of it: with a break from 12:30 to 13:30, a job 20 minutes away from one that ends
+at 12:20 starts at 13:40 at the earliest. Driving to a job is working time and a
+break is not (İş Kanunu, articles 66 and 68). A change of hours or a new leave is
+checked against what is already booked, and refused with those `jobs` in the
+answer; leave may send them back to the queue instead, except work the technician
+has already set off for.
 
 Completing a job marked `maintenance` records that day as the device's last
 maintenance, in the same transaction, and sets the next one an interval later
@@ -528,7 +543,8 @@ routing library (`domain/optimizer.py`): technicians are vehicles that leave
 home at the start of their shift, jobs are visits with a service time and an
 arrival window, skills restrict which vehicle may serve a visit, and the cap on
 open jobs is a capacity. Jobs already booked are fixed to their technician and
-time. Leaving a job out costs a penalty that grows 4x per priority level and
+time. Whoever is away all day is left out; a break or a few hours' leave is a
+vehicle break, which takes its own time on top of any drive. Leaving a job out costs a penalty that grows 4x per priority level and
 dwarfs any drive time, so the solver maximises priority-weighted jobs
 first, and only then minimises driving. Drive time is a haversine
 estimate (×1.3 road factor, 25 km/h); no map API. The plan is then re-checked
@@ -537,8 +553,8 @@ job by job against the same rules a manual booking passes, under row locks.
 Every run explains itself (`domain/explain.py`, `GET /v1/dispatch-runs/{id}`):
 the drive to each booked job and where from, and for each job left waiting one
 reason, checked in the order a dispatcher would ask (nobody has the skill, the
-window already closed, everyone is at their job limit, nobody works then, the
-time is booked up — with the bookings holding it). Each run also replays the
+window already closed, everyone is at their job limit, whoever could do it is on
+leave, nobody works then, the time is booked up — with the bookings holding it). Each run also replays the
 same input through one-at-a-time, nearest-technician dispatch for comparison (see
 [Why an optimizer](#why-an-optimizer)).
 

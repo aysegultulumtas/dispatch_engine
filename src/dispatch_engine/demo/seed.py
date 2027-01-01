@@ -332,6 +332,7 @@ _WIPE = (
     "DELETE FROM jobs",
     "DELETE FROM devices",
     "DELETE FROM customers",
+    "DELETE FROM technician_leaves",
     "DELETE FROM technicians",
     "DELETE FROM dispatch_runs",
     "DELETE FROM idempotency_keys",

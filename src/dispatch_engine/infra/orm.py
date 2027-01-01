@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    SmallInteger,
     String,
     Time,
     func,
@@ -40,6 +41,12 @@ class TechnicianRow(TimestampedRow, Base):
     __table_args__ = (
         CheckConstraint("(home_lat IS NULL) = (home_lng IS NULL)", name="home_lat_lng_together"),
         CheckConstraint("shift_end > shift_start", name="shift_ends_after_start"),
+        CheckConstraint(
+            "(break_start IS NULL) = (break_end IS NULL) AND (break_start IS NULL OR "
+            "(break_start >= shift_start AND break_end > break_start AND break_end <= shift_end))",
+            name="break_is_inside_shift",
+        ),
+        CheckConstraint("days_off <@ '{1,2,3,4,5,6,7}'", name="days_off_are_weekdays"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -50,10 +57,27 @@ class TechnicianRow(TimestampedRow, Base):
     home_lng: Mapped[float | None]
     shift_start: Mapped[time] = mapped_column(Time, server_default=text("'08:00'"))
     shift_end: Mapped[time] = mapped_column(Time, server_default=text("'17:00'"))
+    break_start: Mapped[time | None] = mapped_column(Time)
+    break_end: Mapped[time | None] = mapped_column(Time)
+    days_off: Mapped[list[int]] = mapped_column(ARRAY(SmallInteger), server_default=text("'{}'"))
     active: Mapped[bool] = mapped_column(server_default=text("true"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     jobs: Mapped[list[JobRow]] = relationship(back_populates="technician")
+    leaves: Mapped[list[LeaveRow]] = relationship(order_by="LeaveRow.starts_at")
+
+
+class LeaveRow(TimestampedRow, Base):
+    """When a technician is away, never why (see domain Leave)."""
+
+    __tablename__ = "technician_leaves"
+    __table_args__ = (CheckConstraint("ends_at > starts_at", name="leave_ends_after_start"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    technician_id: Mapped[UUID] = mapped_column(ForeignKey("technicians.id"), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CustomerRow(TimestampedRow, Base):

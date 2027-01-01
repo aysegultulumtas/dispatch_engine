@@ -5,7 +5,9 @@ and must finish the last job by its end. Jobs are visits with a service time
 (their duration) and an arrival window; a job may only go to technicians with
 its skill (allowed vehicles), and nobody exceeds their cap on open jobs (a
 capacity dimension). Jobs already booked that day are fixed to their technician
-and start time, so the plan works around them.
+and start time, so the plan works around them. So is time off: whoever is away all
+day is no vehicle, and a break or a few hours' leave is a vehicle break, which no
+visit may overlap.
 
 Every new job may be left out, at a penalty that grows 4x per priority level and
 dwarfs any amount of driving: the solver first places as many jobs as it can,
@@ -14,7 +16,8 @@ domain's haversine estimate (geo.py); no map API.
 
 Time feasibility matches check_fit exactly: the drive from home counts toward
 the cost (so the nearest technician is preferred) but not toward the clock,
-just as a manual booking may start at the shift's first minute.
+just as a manual booking may start at the shift's first minute. And a vehicle break
+takes its own time on top of a drive next to it, as in _reaches.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 
 from .geo import GeoPoint, travel_minutes
 from .models import Job, Priority, Technician
-from .scheduling import day_bounds, shift_bounds
+from .scheduling import at_work, day_bounds, shift_bounds, time_off
 
 DAY_SOLVE_SECONDS = 2.0  # guided local search always uses its whole budget
 _PENALTY = {
@@ -62,7 +65,9 @@ def plan_day(
         return max(0, min(_HORIZON, int((moment - origin).total_seconds() // 60)))
 
     vehicles = [
-        t for t in technicians if t.active and shift_bounds(t, day)[1] > max(not_before, origin)
+        t
+        for t in technicians
+        if t.active and at_work(t, day) and shift_bounds(t, day)[1] > max(not_before, origin)
     ]
     if not vehicles or not jobs:
         return []
@@ -130,10 +135,19 @@ def plan_day(
         "jobs",
     )
 
+    visit_minutes = [service(manager.IndexToNode(i)) for i in range(routing.Size())]
     for v, t in enumerate(vehicles):
         shift_start, shift_end = shift_bounds(t, day)
         clock.CumulVar(routing.Start(v)).SetRange(minute(shift_start), minute(shift_end))
         clock.CumulVar(routing.End(v)).SetRange(minute(shift_start), minute(shift_end))
+        pauses = [
+            routing.solver().FixedDurationIntervalVar(
+                minute(since), minute(since), minute(until) - minute(since), False, "off"
+            )
+            for since, until in time_off(t, day)
+        ]
+        if pauses:
+            clock.SetBreakIntervalsOfVehicle(pauses, v, visit_minutes)
 
     earliest = minute(not_before) if not_before > origin else 0
     for k, job in enumerate(job_nodes):

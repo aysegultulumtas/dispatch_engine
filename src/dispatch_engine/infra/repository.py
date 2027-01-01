@@ -28,6 +28,7 @@ from dispatch_engine.domain import (
     JobEvent,
     JobReport,
     JobStatus,
+    Leave,
     MessageKind,
     MoneySummary,
     Payment,
@@ -108,6 +109,9 @@ class Repository(Protocol):
     # Soft delete: hidden from every read from here on, the row and history stay.
     # Their sign-in is closed in the same unit of work.
     async def delete_technician(self, technician: Technician) -> None: ...
+    # A technician is read with their leave, but not with what was over before today.
+    async def add_leave(self, technician: Technician, leave: Leave) -> None: ...
+    async def delete_leave(self, leave: Leave) -> None: ...  # soft
 
     async def add_customer(self, customer: Customer) -> Customer: ...
     async def get_customer(
