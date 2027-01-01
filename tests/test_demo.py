@@ -10,6 +10,7 @@ from dispatch_engine.demo.seed import (
     demo_devices,
     demo_history,
     demo_service_types,
+    demo_unfinished,
 )
 from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, JobStatus, booked_by_technician
 
@@ -121,3 +122,18 @@ def test_every_demo_service_type_is_work_the_crew_does() -> None:
     assert {s.skill for s in offered} == crew == {j.skill for j in jobs}
     assert len({s.name for s in offered}) == len(offered)
     assert any(s.fee_kurus is None for s in offered)  # one that is priced on site
+
+
+def test_the_demo_has_a_visit_waiting_for_a_part() -> None:
+    technicians, jobs = build_demo(DAY)
+    customers = {c.id for c in demo_customers(jobs)}
+
+    visit, follow_up = demo_unfinished(DAY, technicians, jobs)
+
+    assert visit.status is JobStatus.COMPLETED and visit.outcome is not None
+    assert visit.completed_at is not None and visit.completed_at.date() < DAY
+    crew = {t.id: t for t in technicians}
+    assert visit.technician_id is not None and visit.skill in crew[visit.technician_id].skills
+    assert follow_up.follows_job_id == visit.id and follow_up.awaiting_parts
+    assert follow_up.customer_id in customers and follow_up.notes
+    assert follow_up not in jobs  # the day's forty stay as they are published

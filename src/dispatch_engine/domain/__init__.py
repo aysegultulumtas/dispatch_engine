@@ -34,6 +34,7 @@ from .messages import (
     whatsapp_number,
 )
 from .models import (
+    JOB_NOTES_MAX,
     OPEN_STATUSES,
     UNFINISHED_STATUSES,
     Assignment,
@@ -55,6 +56,7 @@ from .models import (
     ServiceType,
     Technician,
     TimeWindow,
+    VisitOutcome,
 )
 from .reports import (
     BUSIEST_CUSTOMERS,
@@ -81,6 +83,7 @@ from .skills import Spellings, match_key
 
 __all__ = [
     "BUSIEST_CUSTOMERS",
+    "JOB_NOTES_MAX",
     "MESSAGE_FIELDS",
     "OPEN_STATUSES",
     "OPERATING_TZ",
@@ -143,6 +146,7 @@ __all__ = [
     "UnknownMessageField",
     "Unplaced",
     "UnplacedReason",
+    "VisitOutcome",
     "add_months",
     "booked_by_technician",
     "check_fit",

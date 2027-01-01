@@ -18,6 +18,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from dispatch_engine.domain import (
+    JOB_NOTES_MAX,
     STANDARD_MESSAGES,
     Company,
     Customer,
@@ -45,6 +46,7 @@ from dispatch_engine.domain import (
     Technician,
     TimeWindow,
     UnplacedReason,
+    VisitOutcome,
     day_bounds,
     local_day,
     own_wording,
@@ -372,10 +374,11 @@ class JobCreate(RequestModel):
     customer_id: UUID | None = None  # links the record; the fields below are this visit's
     customer_name: Annotated[str, Field(max_length=100)] | None = None
     customer_phone: Annotated[str, Field(max_length=30)] | None = None
-    notes: Annotated[str, Field(max_length=1000)] | None = None
+    notes: Annotated[str, Field(max_length=JOB_NOTES_MAX)] | None = None
     device_id: UUID | None = None  # one of the customer's appliances
     maintenance: bool = False  # a periodic maintenance visit for that device
     quoted_fee_kurus: Kurus | None = None  # what the customer was told it will cost
+    awaiting_parts: bool = False  # a run does not book it while this is on
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -406,6 +409,7 @@ class JobCreate(RequestModel):
             notes=self.notes,
             maintenance=self.maintenance,
             quoted_fee_kurus=self.quoted_fee_kurus,
+            awaiting_parts=self.awaiting_parts,
         )
 
 
@@ -627,10 +631,14 @@ class JobRead(BaseModel):
     device_label: str | None
     maintenance: bool
     quoted_fee_kurus: int | None  # told when it was booked; what is owed is report.fee_kurus
+    awaiting_parts: bool  # a run leaves it in the queue until they are here
+    follows_job_id: UUID | None  # the visit that could not finish this work
+    follows_outcome: VisitOutcome | None  # and why it could not
     scheduled_start: datetime | None
     scheduled_end: datetime | None
     report: ServiceReportRead | None
     completed_at: datetime | None
+    outcome: VisitOutcome | None  # on a completed job: the work is not done, and why
     paid_kurus: int  # collected so far; the rest of report.fee_kurus is owed
     created_at: datetime
 
@@ -657,10 +665,14 @@ class JobRead(BaseModel):
             device_label=j.device_label,
             maintenance=j.maintenance,
             quoted_fee_kurus=j.quoted_fee_kurus,
+            awaiting_parts=j.awaiting_parts,
+            follows_job_id=j.follows_job_id,
+            follows_outcome=j.follows_outcome,
             scheduled_start=j.scheduled_start,
             scheduled_end=j.scheduled_end,
             report=ServiceReportRead.from_domain(j.report) if j.report else None,
             completed_at=j.completed_at,
+            outcome=j.outcome,
             paid_kurus=j.paid_kurus,
             created_at=j.created_at,
         )
@@ -731,6 +743,20 @@ class NoteCreate(RequestModel):
         self.text = self.text.strip()
         if not self.text:
             raise ValueError("a note needs some text")
+        return self
+
+
+class IncompleteVisit(RequestModel):
+    """Why the visit ended with the work not done; for a missing part, the note says which."""
+
+    outcome: VisitOutcome
+    note: Annotated[str, Field(max_length=500)] | None = None
+
+    @model_validator(mode="after")
+    def _part_is_named(self) -> Self:
+        self.note = (self.note or "").strip() or None
+        if self.outcome is VisitOutcome.AWAITING_PARTS and self.note is None:
+            raise ValueError("say which part is missing")
         return self
 
 
@@ -872,7 +898,8 @@ class _FromDomain(BaseModel):
 
 class ReportTotalsRead(_FromDomain):
     jobs: int
-    completed: int
+    completed: int  # the work is done
+    incomplete: dict[VisitOutcome, int]  # visits that ended without that, by why
     booked: int  # assigned, en route or on site
     waiting: int
     cancelled: int
@@ -921,6 +948,7 @@ class ReportRowRead(_FromDomain):
     skill: str
     priority: Priority
     status: JobStatus
+    outcome: VisitOutcome | None  # completed, but the work is not done: why
     technician: str | None
     customer_name: str | None
     customer_phone: str | None

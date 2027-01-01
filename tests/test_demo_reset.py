@@ -112,6 +112,8 @@ async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: Asy
     # One load's worth of past visits, not two: the reset wiped the payments too.
     assert len(await repo.list_payments(date(2000, 1, 1))) == 4
     assert len(await repo.list_jobs(unpaid=True)) == 3
+    [held] = [job for job in await repo.list_jobs() if job.awaiting_parts]
+    assert held.follows_job_id in {j.id for j in await repo.list_jobs() if j.outcome}
 
 
 async def test_command_line_reset_refuses_real_data(

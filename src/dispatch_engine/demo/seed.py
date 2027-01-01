@@ -35,6 +35,7 @@ from dispatch_engine.domain import (
     ServiceType,
     Technician,
     TimeWindow,
+    VisitOutcome,
     add_months,
 )
 from dispatch_engine.infra.accounts import Role, hash_password
@@ -324,6 +325,32 @@ def demo_history(
     return history
 
 
+# Three days ago a part was missing: (title, skill, minutes, what the technician wrote).
+UNFINISHED = ("Boiler does not ignite", "hvac", 60, "Control board for a Baymak 24 kW")
+
+
+def demo_unfinished(day: date, technicians: list[Technician], jobs: list[Job]) -> tuple[Job, Job]:
+    """A visit that could not finish the work, and its follow-up in the queue. Not among
+    the day's jobs: nothing is planned for it until somebody says the part is here."""
+    title, skill, minutes, part = UNFINISHED
+    home = jobs[PREBOOKED + 2 * len(HISTORY)]
+    visit = Job(
+        title=title,
+        skill=skill,
+        duration_min=minutes,
+        address=home.address,
+        location=home.location,
+        customer_id=home.customer_id,
+        customer_name=home.customer_name,
+        customer_phone=home.customer_phone,
+    )
+    start = _at(day - timedelta(days=3), 14)
+    visit.assign_to(next(t.id for t in technicians if skill in t.skills), start)
+    follow_up = visit.leave_incomplete(VisitOutcome.AWAITING_PARTS, part)
+    visit.completed_at = follow_up.created_at = start + visit.duration
+    return visit, follow_up
+
+
 _WIPE = (
     "DELETE FROM sessions",
     "DELETE FROM users WHERE role <> 'admin'",
@@ -351,7 +378,7 @@ DEMO_COMPANY = Company(
 
 async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
     """Wipe all operational data (admins excepted) and load the demo day, with a
-    few finished visits behind it. Returns (technicians, the day's jobs)."""
+    few visits behind it. Returns (technicians, the day's jobs)."""
     repo = PostgresRepository(session, actor="demo")
     await repo.lock_writes()  # before the wipe takes its row locks
     for statement in _WIPE:
@@ -373,6 +400,8 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
         await repo.add_job(visit)
         if payment:
             await repo.add_payment(visit, payment)
+    for job in demo_unfinished(day, technicians, jobs):
+        await repo.add_job(job)
 
     dispatcher_hash = hash_password(DEMO_DISPATCHER_PASSWORD)
     technician_hash = hash_password(DEMO_TECHNICIAN_PASSWORD)

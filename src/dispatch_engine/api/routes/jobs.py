@@ -32,6 +32,7 @@ from ..schemas import (
     CustomerMessageRead,
     Day,
     FirstDay,
+    IncompleteVisit,
     JobCreate,
     JobEventRead,
     JobRead,
@@ -214,7 +215,8 @@ async def record_message_opened(
 @router.post("/{job_id}/dispatch", dependencies=staff_only)
 async def dispatch_job(job_id: UUID, repo: Repository, engine: Engine) -> JobRead:
     """Quick dispatch: whoever can start it first. Greedy and cheap; a real solver
-    must NOT run here — it belongs in the background worker (/dispatch-runs)."""
+    must NOT run here — it belongs in the background worker (/dispatch-runs). Asked for
+    this one job, so it also books one that waits for a part."""
     technicians = await repo.list_technicians(for_update=True)
     job = await _job_or_404(repo, job_id, for_update=True)
     booked = booked_by_technician(await repo.list_open_jobs())
@@ -271,6 +273,24 @@ async def transition_job(
 async def complete_job(job_id: UUID, repo: Repository, principal: CurrentPrincipal) -> JobRead:
     """Kept for existing clients; same as transition to completed."""
     return await transition_job(job_id, TransitionRequest(to=JobStatus.COMPLETED), repo, principal)
+
+
+@router.post("/{job_id}/incomplete")
+async def leave_incomplete(
+    job_id: UUID, payload: IncompleteVisit, repo: Repository, principal: CurrentPrincipal
+) -> JobRead:
+    """End a visit that could not finish the work: nobody was in, a part is missing, or it
+    takes another visit. The job is completed with that outcome, and a follow-up with the
+    same details joins the queue; one that needs a part is left alone by runs until the
+    office says the part is here."""
+    job = await _job_or_404(repo, job_id, principal, for_update=True)
+    follow_up = job.leave_incomplete(payload.outcome, payload.note)
+    await repo.update_job(job)
+    if payload.note:
+        await repo.add_note(job, payload.note)
+    await repo.add_job(follow_up)
+    await repo.commit()
+    return JobRead.from_domain(job)
 
 
 @router.put("/{job_id}", dependencies=staff_only)

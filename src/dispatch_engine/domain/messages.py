@@ -187,10 +187,11 @@ def message_for(
     now: datetime,
 ) -> CustomerMessage | None:
     """What the job's customer can be told now. None when there is nothing to tell: the
-    technician is at the door, the job was called off, or no appointment lies ahead."""
+    technician is at the door, the job was called off, no appointment lies ahead, or the
+    visit ended with the work not done: its follow-up has the next thing to say."""
     kind = _BY_STATUS.get(job.status)
     appointment = _appointment(job)
-    if kind is None:
+    if kind is None or job.outcome is not None:
         return None
     if kind is MessageKind.APPOINTMENT and (appointment is None or appointment.over <= now):
         return None

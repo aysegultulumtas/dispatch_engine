@@ -1,8 +1,8 @@
 """Why a batch run did what it did, in terms a dispatcher can act on.
 
 Every job a run looked at and did not place gets one reason, checked in the
-order a dispatcher would ask: is anyone able to do this at all, is it already
-too late, is everyone who could do it full, is whoever could do it on leave,
+order a dispatcher would ask: is its part here, is anyone able to do this at all, is it
+already too late, is everyone who could do it full, is whoever could do it on leave,
 does anyone even work then, and only then "the day is booked up" with the
 bookings that took the time. These are deterministic checks against the final
 schedule, not a guess about what the solver was thinking, so the same run always
@@ -58,6 +58,7 @@ def legs_of(
 
 
 class UnplacedReason(StrEnum):
+    AWAITING_PARTS = "awaiting_parts"
     NO_SKILL = "no_skill"
     WINDOW_PASSED = "window_passed"
     AT_CAPACITY = "at_capacity"
@@ -95,6 +96,12 @@ def explain_unplaced(
     booked: Mapping[UUID, Sequence[Job]],
     not_before: datetime,
 ) -> Unplaced:
+    if job.awaiting_parts:
+        return Unplaced(
+            job.id,
+            UnplacedReason.AWAITING_PARTS,
+            "It is waiting for a part. A run can book it once the office says the part is here.",
+        )
     skilled = [t for t in technicians if t.active and job.skill in t.skills]
     if not skilled:
         return Unplaced(

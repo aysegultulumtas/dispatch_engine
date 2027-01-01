@@ -1,6 +1,7 @@
 """The operator commands against a real Postgres (see test_postgres_repository.py for
 why it is the dispatch_test database and when these skip)."""
 
+import csv
 import io
 import os
 import sys
@@ -37,6 +38,7 @@ from dispatch_engine.domain import (
     ServiceReport,
     ServiceType,
     Technician,
+    VisitOutcome,
 )
 from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
 from dispatch_engine.infra.db import Base
@@ -380,3 +382,41 @@ def test_a_blank_name_is_refused(monkeypatch: pytest.MonkeyPatch, command: str, 
     monkeypatch.setattr(cli, "DATABASE_URL", "postgresql+asyncpg://nobody@127.0.0.1:1/none")
     with pytest.raises(SystemExit, match="full name"):
         cli.main()
+
+
+async def test_an_unfinished_visit_is_exported_and_both_copies_of_its_note_erased(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """What the technician wrote is in that visit's history and on its follow-up."""
+    ahmet, _, _ = await seed(sessions)
+    async with sessions() as session:
+        repo = PostgresRepository(session, actor="elif@firma.test")
+        [tech] = await repo.list_technicians()
+        visit = await repo.add_job(
+            Job("Su damlatıyor", "kombi", customer_id=ahmet.id, notes="arka kapı")
+        )
+        tech.take(visit, AT + timedelta(hours=4), [])
+        note = "Genleşme tankı, Ahmet Bey arayacak"
+        follow_up = visit.leave_incomplete(VisitOutcome.AWAITING_PARTS, note)
+        await repo.update_job(visit)
+        await repo.add_note(visit, note)
+        await repo.add_job(follow_up)
+        await repo.commit()
+        files = await export_files(session, None)
+
+    table = io.StringIO(csv_of(files, "isler.csv").removeprefix("\ufeff"))
+    jobs = {row["İş no"]: row for row in csv.DictReader(table, delimiter=";")}
+    first, second = jobs[str(visit.id)], jobs[str(follow_up.id)]
+    assert (first["Durum"], first["Sonuç"], first["Takip ettiği iş"]) == (
+        "Tamamlandı",
+        "Parça bekliyor",
+        "",
+    )
+    assert (second["Durum"], second["Sonuç"], second["Parça bekliyor"]) == ("Bekliyor", "", "evet")
+    assert (second["Takip ettiği iş"], second["Not"]) == (str(visit.id), f"{note} · arka kapı")
+
+    async with sessions() as session:
+        await erase_person(session, await person_records(session, phone="05321112233", name=None))
+        await session.commit()
+        left = "".join((await export_files(session, None)).values())
+    assert "Genleşme" not in left and "arka kapı" not in left

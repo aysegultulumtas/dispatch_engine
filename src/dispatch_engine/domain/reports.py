@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from .models import OPEN_STATUSES, JobStatus, PaymentMethod, Priority
+from .models import OPEN_STATUSES, JobStatus, PaymentMethod, Priority, VisitOutcome
 
 BUSIEST_CUSTOMERS = 8  # how many the report names
 
@@ -33,20 +33,25 @@ def last_days(count: int, latest_work: date | None, today: date) -> Span:
 
 @dataclass(frozen=True)
 class ReportTotals:
-    jobs: int
-    completed: int
+    jobs: int  # visits: work that took two of them is two
+    completed: int  # the work is done
+    incomplete: Mapping[VisitOutcome, int]  # the visit ended without that; zero included
     booked: int  # with a technician: assigned, en route or on site
     waiting: int
     cancelled: int
 
     @classmethod
-    def of(cls, by_status: Mapping[JobStatus, int]) -> ReportTotals:
+    def of(cls, counted: Mapping[tuple[JobStatus, VisitOutcome | None], int]) -> ReportTotals:
+        def count(status: JobStatus, outcome: VisitOutcome | None = None) -> int:
+            return counted.get((status, outcome), 0)
+
         return cls(
-            jobs=sum(by_status.values()),
-            completed=by_status.get(JobStatus.COMPLETED, 0),
-            booked=sum(by_status.get(status, 0) for status in OPEN_STATUSES),
-            waiting=by_status.get(JobStatus.PENDING, 0),
-            cancelled=by_status.get(JobStatus.CANCELLED, 0),
+            jobs=sum(counted.values()),
+            completed=count(JobStatus.COMPLETED),
+            incomplete={why: count(JobStatus.COMPLETED, why) for why in VisitOutcome},
+            booked=sum(count(status) for status in OPEN_STATUSES),
+            waiting=count(JobStatus.PENDING),
+            cancelled=count(JobStatus.CANCELLED),
         )
 
 
@@ -57,7 +62,7 @@ class ReportLine:
     key: str
     name: str | None  # None: a technician off the roster, a customer no job names
     jobs: int = 0
-    completed: int = 0
+    completed: int = 0  # the work is done, as in the totals
     ahead: int = 0  # waiting or booked
     done_minutes: int = 0  # planned minutes of the jobs completed
 
@@ -80,6 +85,7 @@ class ReportRow:
     skill: str
     priority: Priority
     status: JobStatus
+    outcome: VisitOutcome | None
     technician: str | None
     customer_name: str | None
     customer_phone: str | None

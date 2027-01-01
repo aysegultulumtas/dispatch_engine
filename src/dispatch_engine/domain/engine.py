@@ -82,7 +82,8 @@ class DispatchEngine:
     ) -> Plan:
         """Place as many pending jobs as possible, most urgent first, with the least
         driving; explain every job left over; measure on the same input what sending
-        the nearest technician, one job at a time, would have done.
+        the nearest technician, one job at a time, would have done. A job waiting for
+        a part is left where it is, and explained like the rest.
 
         Day by day from `not_before`: a job with an arrival window is planned on
         its window's day, one without on the first day it fits. Never raises for
@@ -90,7 +91,8 @@ class DispatchEngine:
         """
         technicians = list(technicians)
         pending = sorted((j for j in jobs if j.status is JobStatus.PENDING), key=_urgency)
-        baseline = self._nearest_baseline(pending, technicians, booked, not_before)
+        ready = [j for j in pending if j.can_be_planned]
+        baseline = self._nearest_baseline(ready, technicians, booked, not_before)
 
         schedule = {t.id: list(booked.get(t.id, ())) for t in technicians}
         placed: list[tuple[Job, Technician]] = []
@@ -98,9 +100,7 @@ class DispatchEngine:
         for offset in range(SEARCH_DAYS):
             day = first_day + timedelta(days=offset)
             candidates = [
-                j
-                for j in pending
-                if j.status is JobStatus.PENDING and _may_happen_on(j, day, not_before)
+                j for j in ready if j.can_be_planned and _may_happen_on(j, day, not_before)
             ]
             if not candidates:
                 continue
@@ -144,7 +144,7 @@ class DispatchEngine:
 
     def _nearest_baseline(
         self,
-        pending: list[Job],
+        ready: list[Job],
         technicians: list[Technician],
         booked: Booked,
         not_before: datetime,
@@ -153,7 +153,7 @@ class DispatchEngine:
         most urgent job first, each to the nearest technician who can take it.
         (jobs placed, drive minutes, drive km). Works on copies."""
         jobs, crew, schedule = copy.deepcopy(
-            (pending, technicians, {t.id: list(booked.get(t.id, ())) for t in technicians})
+            (ready, technicians, {t.id: list(booked.get(t.id, ())) for t in technicians})
         )
         placed = []
         for job in jobs:

@@ -45,10 +45,16 @@ a switch in the header.
   that would break a booked job (a skill it needs, a shift it no longer fits)
   is refused with the reason, and a job's edits are kept in its history. A place
   is set by clicking the map, or by pasting coordinates or a map link.
+- A visit that could not finish the work says why: nobody was in, a part is
+  missing, or it takes another visit. The work stays in the queue as a linked
+  follow-up with the same details and the technician's note. One that waits for a
+  part is left alone by **Optimize** until somebody presses "Part arrived", and the
+  queue can be narrowed to those.
 - The firm's own service types (name, skill, duration, price), typed in or
   started from a ready-made list for its trade.
 - Saved customers with their job history, and a report of jobs by status,
-  technician, skill and customer with a CSV export.
+  technician, skill and customer with a CSV export. Visits that did not finish the
+  work are counted apart from the work done, by reason.
 - The team, the customer list and the customers' appliances can be loaded from
   spreadsheets (CSV), with a preview that says which rows are left out and why.
 - A printable service slip per visit: the firm's details, the customer, what
@@ -73,6 +79,8 @@ a switch in the header.
 
 - Today's jobs in order, the next one highlighted, and one large button for
   the next step: *Start driving → I've arrived → Complete job*.
+- **Not finished**, for when the work cannot be done: pick the reason, write which
+  part is missing, and the office has the follow-up in its queue.
 - Navigation to the address, a call button and notes. The page can be added to
   the phone's home screen.
 - On site, the service report (work done, device, fee or warranty) is filled in
@@ -109,6 +117,7 @@ about a quarter less driving per job (15 min against 21). Against "whoever can
 start first" the driving falls by almost half, but that is a weak opponent.
 With eight jobs already booked, as the live demo starts, the optimizer places
 24 of the remaining 32 with 334 minutes of driving; nearest places 23 with 422.
+One more job waits there for a part, so neither books it.
 
 It is not only that day. The same comparison on five generated days:
 
@@ -314,7 +323,7 @@ the root so probes never depend on an API version.
 | POST   | `/v1/technicians/import`, `/v1/customers/import` | a CSV body (at most 1 MB, 5,000 rows, Turkish or English headers); adds the new rows, reports the others by row and column |
 | POST   | `/v1/devices/import`            | the same for appliances; a row finds its registered owner by name and phone (and address, for an owner with two), and is left out if none or several fit |
 | POST   | `.../import/preview`            | the same report, writing nothing                |
-| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?, quoted_fee_kurus?}`; the device must be that customer's; the quoted fee is what they were told, not what is owed |
+| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?, quoted_fee_kurus?, awaiting_parts?}`; the device must be that customer's; the quoted fee is what they were told, not what is owed; a run leaves a job with `awaiting_parts` in the queue |
 | GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated and narrowed by any of `?status=` (repeatable), `?technician_id=`, `?customer_id=`, `?from=` and `?to=` (the day a job is booked for, else its window's, else the day it was entered); `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings, `?unpaid=true` the visits with money still owed, longest waiting first; `?latest=true` puts the last visit first |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
 | DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
@@ -324,6 +333,7 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/unassign`        | back to the queue, until the technician sets off |
 | POST   | `/v1/jobs/{id}/transition`      | `{to: en_route\|on_site\|completed\|cancelled}` |
 | POST   | `/v1/jobs/{id}/complete`        | same as transition to `completed`               |
+| POST   | `/v1/jobs/{id}/incomplete`      | `{outcome: customer_absent\|awaiting_parts\|return_visit, note?}`; the visit is over and the work is not: the job is completed with that `outcome`, and a follow-up (`follows_job_id`) joins the queue with its details and the note; a missing part has to be named |
 | POST   | `/v1/jobs/{id}/notes`           | `{text}`; a note on the job's record, by its technician or a dispatcher |
 | GET    | `/v1/jobs/{id}/message`         | what the customer can be told now, `{kind: appointment\|on_the_way\|done, text, url}`, or `null`; `url` opens WhatsApp with the text written, and is `null` without a mobile number |
 | POST   | `/v1/jobs/{id}/messages`        | `{kind}`; note in the history that the message was opened (not sent: that cannot be known) |
@@ -334,7 +344,7 @@ the root so probes never depend on an API version.
 | DELETE | `/v1/jobs/{id}/payments/{payment_id}` | a mistaken entry (dispatchers); the history keeps it |
 | GET    | `/v1/payments`                  | everything collected since `?since=YYYY-MM-DD` (default: the last 30 days), the latest first, with the job and customer, paginated (dispatchers) |
 | GET    | `/v1/payments/summary`          | what is owed today over all visits, and what came in since `?since=`, by method (dispatchers) |
-| GET    | `/v1/reports`                   | jobs counted by status, technician, skill and busiest customer; `?days=7` for the last seven, all without it (dispatchers) |
+| GET    | `/v1/reports`                   | jobs counted by status (visits that did not finish the work by reason), technician, skill and busiest customer; `?days=7` for the last seven, all without it (dispatchers) |
 | GET    | `/v1/reports/jobs`              | the jobs behind it in one answer, for a spreadsheet; `?from=` and `?to=` (dispatchers) |
 | GET, PUT | `/v1/company`                 | `{name, address?, phone?, email?, slip_note?, messages?}`; who the slips are issued by, the terms printed under them, and the text of each message to customers (left out or empty: the standard one) (dispatchers) |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
@@ -552,8 +562,8 @@ job by job against the same rules a manual booking passes, under row locks.
 
 Every run explains itself (`domain/explain.py`, `GET /v1/dispatch-runs/{id}`):
 the drive to each booked job and where from, and for each job left waiting one
-reason, checked in the order a dispatcher would ask (nobody has the skill, the
-window already closed, everyone is at their job limit, whoever could do it is on
+reason, checked in the order a dispatcher would ask (its part is not here, nobody has the
+skill, the window already closed, everyone is at their job limit, whoever could do it is on
 leave, nobody works then, the time is booked up — with the bookings holding it). Each run also replays the
 same input through one-at-a-time, nearest-technician dispatch for comparison (see
 [Why an optimizer](#why-an-optimizer)).

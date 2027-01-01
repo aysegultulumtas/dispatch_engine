@@ -198,3 +198,52 @@ def test_undoing_time_off_keeps_the_team_and_the_runs_readable(alembic: Config) 
     assert report == {"considered": 3, "unplaced": unplaced}
     assert [name for (name,) in people] == ["Ada"]
     command.upgrade(alembic, "head")
+
+
+def test_undoing_follow_ups_keeps_every_job_and_run_readable(alembic: Config) -> None:
+    """A visit that did not finish is a completed job to the older code, its follow-up one
+    more waiting job, and a run must not give a reason that code has never heard of."""
+    command.upgrade(alembic, "52c9706332d3")
+    run(
+        sa.text(
+            "INSERT INTO jobs (id, title, skill, status) VALUES (:id, 'done', 'x', 'completed')"
+        ).bindparams(id=uuid4())
+    )
+
+    command.upgrade(alembic, "head")
+    found = sa.text("SELECT outcome, awaiting_parts, follows_job_id, follows_outcome FROM jobs")
+    assert list(run(found)[0][0]) == [None, False, None, None]  # what was done stays done
+    visit, follow_up = uuid4(), uuid4()
+    unplaced = [
+        {"job_id": str(follow_up), "reason": "awaiting_parts", "detail": "a"},
+        {"job_id": "2", "reason": "on_leave", "detail": "b"},
+    ]
+    run(
+        sa.text(
+            "INSERT INTO jobs (id, title, skill, status, outcome)"
+            " VALUES (:id, 'visit', 'x', 'completed', 'awaiting_parts')"
+        ).bindparams(id=visit),
+        sa.text(
+            "INSERT INTO jobs"
+            " (id, title, skill, status, awaiting_parts, follows_job_id, follows_outcome)"
+            " VALUES (:id, 'follow-up', 'x', 'pending', true, :visit, 'awaiting_parts')"
+        ).bindparams(id=follow_up, visit=visit),
+        sa.text(
+            "INSERT INTO dispatch_runs (id, status, assignments, report)"
+            " VALUES (:id, 'succeeded', '[]', CAST(:report AS jsonb))"
+        ).bindparams(id=uuid4(), report=json.dumps({"considered": 2, "unplaced": unplaced})),
+    )
+
+    command.downgrade(alembic, "52c9706332d3")
+    [[report]], jobs = run(
+        sa.text("SELECT report FROM dispatch_runs"),
+        sa.text("SELECT title, status FROM jobs ORDER BY title"),
+    )
+    unplaced[0]["reason"] = "not_fitted"
+    assert report == {"considered": 2, "unplaced": unplaced}
+    assert [tuple(job) for job in jobs] == [
+        ("done", "completed"),
+        ("follow-up", "pending"),
+        ("visit", "completed"),
+    ]
+    command.upgrade(alembic, "head")

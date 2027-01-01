@@ -66,6 +66,7 @@ from dispatch_engine.domain import (
     TimeWindow,
     Unplaced,
     UnplacedReason,
+    VisitOutcome,
     day_bounds,
     last_days,
     local_day,
@@ -93,6 +94,8 @@ _FRESH = {"populate_existing": True}
 _TURKISH = "tr-x-icu"  # the collation that puts Ç after C and İ after I
 # The moment a job is about: the rule of Job.when.
 _WHEN = func.coalesce(JobRow.scheduled_start, JobRow.window_start, JobRow.created_at)
+# The rule of Job.is_done.
+_DONE = and_(JobRow.status == JobStatus.COMPLETED.value, JobRow.outcome.is_(None))
 # The rule of Job.balance_kurus, visits only.
 _OWED = and_(
     JobRow.status.in_([JobStatus.ON_SITE.value, JobStatus.COMPLETED.value]),
@@ -192,6 +195,10 @@ def _write_service_type(row: ServiceTypeRow, service: ServiceType) -> None:
     row.fee_kurus = service.fee_kurus
 
 
+def _outcome(stored: str | None) -> VisitOutcome | None:
+    return VisitOutcome(stored) if stored else None
+
+
 def _job_to_domain(row: JobRow) -> Job:
     return Job(
         id=row.id,
@@ -214,6 +221,9 @@ def _job_to_domain(row: JobRow) -> Job:
         device_label=row.device_label,
         maintenance=row.maintenance,
         quoted_fee_kurus=row.quoted_fee_kurus,
+        awaiting_parts=row.awaiting_parts,
+        follows_job_id=row.follows_job_id,
+        follows_outcome=_outcome(row.follows_outcome),
         status=JobStatus(row.status),
         technician_id=row.technician_id,
         scheduled_start=row.scheduled_start,
@@ -226,6 +236,7 @@ def _job_to_domain(row: JobRow) -> Job:
         if row.work_done is not None
         else None,
         completed_at=row.completed_at,
+        outcome=_outcome(row.outcome),
         paid_kurus=row.paid_kurus,
         created_at=row.created_at,
     )
@@ -263,6 +274,9 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.device_label = job.device_label
     row.maintenance = job.maintenance
     row.quoted_fee_kurus = job.quoted_fee_kurus
+    row.awaiting_parts = job.awaiting_parts
+    row.follows_job_id = job.follows_job_id
+    row.follows_outcome = job.follows_outcome.value if job.follows_outcome else None
     row.technician_id = job.technician_id
     row.scheduled_start = job.scheduled_start
     row.work_done = job.report.work_done if job.report else None
@@ -270,6 +284,7 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.under_warranty = job.report.under_warranty if job.report else False
     row.fee_kurus = job.report.fee_kurus if job.report else None
     row.completed_at = job.completed_at
+    row.outcome = job.outcome.value if job.outcome else None
     row.paid_kurus = job.paid_kurus
 
 
@@ -801,19 +816,19 @@ class PostgresRepository:
             span = last_days(days, local_day(latest) if latest else None, today)
         counted = [kept, *_within(span)]
 
-        done = JobRow.status == JobStatus.COMPLETED.value
-        jobs, completed = func.count(JobRow.id), func.count(JobRow.id).filter(done)
+        jobs, completed = func.count(JobRow.id), func.count(JobRow.id).filter(_DONE)
         numbers = (
             jobs,
             completed,
             func.count(JobRow.id).filter(JobRow.status.in_(_UNFINISHED)),
-            func.coalesce(func.sum(JobRow.duration_min).filter(done), 0),
+            func.coalesce(func.sum(JobRow.duration_min).filter(_DONE), 0),
         )
 
         async def lines(stmt: Select[Any]) -> list[ReportLine]:
             return [ReportLine(*row) for row in (await self._session.execute(stmt)).all()]
 
-        totals = select(JobRow.status, jobs).where(*counted).group_by(JobRow.status)
+        ended = (JobRow.status, JobRow.outcome)
+        totals = select(*ended, jobs).where(*counted).group_by(*ended)
         # Outer: the idle are on the roster too. Whoever left is listed for the work done.
         listed = TechnicianRow.deleted_at.is_(None)
         technicians = (
@@ -852,10 +867,10 @@ class PostgresRepository:
             .order_by(jobs.desc(), name.collate(_TURKISH), who)
             .limit(BUSIEST_CUSTOMERS)
         )
-        by_status = (await self._session.execute(totals)).tuples()
+        found = (await self._session.execute(totals)).tuples()
         return JobReport(
             span=span,
-            totals=ReportTotals.of({JobStatus(status): n for status, n in by_status}),
+            totals=ReportTotals.of({(JobStatus(s), _outcome(o)): n for s, o, n in found}),
             technicians=await lines(technicians),
             skills=await lines(skills),
             customers=await lines(customers),
@@ -870,6 +885,7 @@ class PostgresRepository:
                 JobRow.skill,
                 JobRow.priority,
                 JobRow.status,
+                JobRow.outcome,
                 TechnicianRow.name,
                 JobRow.customer_name,
                 JobRow.customer_phone,
@@ -883,9 +899,18 @@ class PostgresRepository:
             .where(JobRow.deleted_at.is_(None), *_within(span))
             .order_by(_WHEN, JobRow.id)
         )
+        found = await self._session.execute(stmt)
         return [
-            ReportRow(local_day(when), title, skill, Priority(priority), JobStatus(status), *rest)
-            for when, title, skill, priority, status, *rest in await self._session.execute(stmt)
+            ReportRow(
+                local_day(when),
+                title,
+                skill,
+                Priority(priority),
+                JobStatus(status),
+                _outcome(outcome),
+                *rest,
+            )
+            for when, title, skill, priority, status, outcome, *rest in found
         ]
 
     async def list_open_jobs(self) -> list[Job]:

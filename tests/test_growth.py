@@ -34,6 +34,7 @@ from dispatch_engine.domain import (
     Span,
     Technician,
     TimeWindow,
+    VisitOutcome,
     local_day,
 )
 from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
@@ -166,7 +167,8 @@ STREETS = ("Çankaya Sk.", "Moda Cd.", "Gül Sk.", "100% Plaza", "Alt_Geçit")
 
 async def _same_history(repos: tuple[InMemoryRepository, PostgresRepository]) -> list[Technician]:
     """The same made-up year in both: linked, typed-in and nameless customers,
-    waiting, booked, finished, cancelled and removed jobs, part payments."""
+    waiting, booked, finished, cancelled and removed jobs, visits that did not
+    finish the work, part payments."""
     rng = random.Random(31)
     team = [Technician(name, 9, frozenset({"hvac"})) for name in ("Zeki", "Çınar", "Cansu", "İdil")]
     customers = [
@@ -203,6 +205,8 @@ async def _same_history(repos: tuple[InMemoryRepository, PostgresRepository]) ->
             # Around midnight too: the day is Istanbul's, not UTC's.
             start = _at(TODAY + timedelta(days=rng.randint(-50, 9)), rng.randint(0, 23))
             job.scheduled_start = start
+            if status is JobStatus.COMPLETED:
+                job.outcome = (None, None, *VisitOutcome)[n % 5]
             if status in (JobStatus.ON_SITE, JobStatus.COMPLETED) and rng.random() < 0.8:
                 job.report = ServiceReport("Done", fee_kurus=rng.choice((None, 0, 1000, 2500)))
                 if job.balance_kurus and rng.random() < 0.6:
@@ -257,6 +261,7 @@ async def test_the_database_counts_like_the_plain_definition(session: AsyncSessi
         expected = await plain.job_report(days, TODAY)
         assert await stored.job_report(days, TODAY) == expected
         assert expected.totals.jobs > 40  # the comparison has something to compare
+        assert expected.totals.completed and all(expected.totals.incomplete.values())
         rows = [await repo.list_report_rows(expected.span) for repo in (plain, stored)]
         assert rows[0] == rows[1]
         assert len(rows[0]) == expected.totals.jobs

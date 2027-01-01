@@ -146,6 +146,13 @@ class JobRow(TimestampedRow, Base):
         CheckConstraint(
             "quoted_fee_kurus IS NULL OR quoted_fee_kurus >= 0", name="quote_not_negative"
         ),
+        CheckConstraint(
+            "outcome IS NULL OR status = 'completed'", name="outcome_of_a_completed_job"
+        ),
+        CheckConstraint(
+            "(follows_job_id IS NULL) = (follows_outcome IS NULL)",
+            name="follows_job_and_outcome_together",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -167,6 +174,9 @@ class JobRow(TimestampedRow, Base):
     device_label: Mapped[str | None] = mapped_column(String(170))  # name · serial number
     maintenance: Mapped[bool] = mapped_column(server_default=text("false"))
     quoted_fee_kurus: Mapped[int | None]
+    awaiting_parts: Mapped[bool] = mapped_column(server_default=text("false"))
+    follows_job_id: Mapped[UUID | None] = mapped_column(ForeignKey("jobs.id"), index=True)
+    follows_outcome: Mapped[str | None] = mapped_column(String(20))
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The service slip (domain ServiceReport); work_done NULL means none was filed.
@@ -175,6 +185,7 @@ class JobRow(TimestampedRow, Base):
     under_warranty: Mapped[bool] = mapped_column(server_default=text("false"))
     fee_kurus: Mapped[int | None]
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[str | None] = mapped_column(String(20))  # NULL: done, or not over yet
     paid_kurus: Mapped[int] = mapped_column(server_default=text("0"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

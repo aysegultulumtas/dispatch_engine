@@ -284,3 +284,40 @@ def test_leave_given_while_a_run_is_planning_wins(monkeypatch: pytest.MonkeyPatc
     status, reason, detail = asyncio.run(_left_waiting(run_id, job_id))
     assert (status, reason) == (JobStatus.PENDING, UnplacedReason.CHANGED_DURING_RUN)
     assert "Ada is on leave" in detail
+
+
+async def _part_is_missing(job_id: UUID) -> None:
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+        repo = PostgresRepository(s, actor="test")
+        job = await repo.get_job(job_id, for_update=True)
+        assert job is not None
+        job.awaiting_parts = True
+        await repo.update_job(job)
+        await repo.commit()
+    await engine.dispose()
+
+
+def test_a_part_found_missing_while_a_run_is_planning_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    try:
+        redis.Redis.from_url(REDIS_URL).ping()
+    except redis.RedisError as exc:
+        _unreachable(str(exc))
+    monkeypatch.setattr("dispatch_engine.worker.tasks.DATABASE_URL", TEST_DATABASE_URL)
+    _, job_id, run_id = asyncio.run(_seed())
+    real = DispatchEngine.dispatch_all
+
+    def overtaken(self: DispatchEngine, *args: Any, **kwargs: Any) -> Any:
+        plan = real(self, *args, **kwargs)
+        assert len(plan.assignments) == 1
+        office = threading.Thread(target=lambda: asyncio.run(_part_is_missing(job_id)))
+        office.start()
+        office.join()
+        return plan
+
+    monkeypatch.setattr(DispatchEngine, "dispatch_all", overtaken)
+    run_dispatch(str(run_id))
+
+    status, reason, detail = asyncio.run(_left_waiting(run_id, job_id))
+    assert (status, reason) == (JobStatus.PENDING, UnplacedReason.CHANGED_DURING_RUN)
+    assert "waiting for a part" in detail

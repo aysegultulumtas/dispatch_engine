@@ -45,6 +45,11 @@ _STATUS = {
     "completed": "Tamamlandı",
     "cancelled": "İptal",
 }
+_OUTCOME = {
+    "customer_absent": "Müşteri yok",
+    "awaiting_parts": "Parça bekliyor",
+    "return_visit": "Tekrar gelinecek",
+}
 _PRIORITY = {"low": "Düşük", "normal": "Normal", "high": "Yüksek", "urgent": "Acil"}
 _EVENT = {
     "created": "Oluşturuldu",
@@ -300,6 +305,9 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 "Periyodik bakım",
                 "Ödenen (TL)",
                 "Söylenen ücret (TL)",
+                "Sonuç",
+                "Parça bekliyor",
+                "Takip ettiği iş",
             ],
             (
                 [
@@ -329,6 +337,9 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     _yes(j.maintenance),
                     _lira(j.paid_kurus) if j.fee_kurus else "",
                     _lira(j.quoted_fee_kurus),
+                    _OUTCOME.get(j.outcome, j.outcome) if j.outcome else "",
+                    _yes(j.awaiting_parts),
+                    j.follows_job_id,
                 ]
                 for j in jobs
             ),

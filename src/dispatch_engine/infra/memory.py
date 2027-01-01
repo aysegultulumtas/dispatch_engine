@@ -79,7 +79,7 @@ def _owes(job: Job) -> bool:
 
 
 def _line(key: str, name: str | None, jobs: Sequence[Job]) -> ReportLine:
-    done = [j for j in jobs if j.status is JobStatus.COMPLETED]
+    done = [j for j in jobs if j.is_done]
     ahead = sum(j.status in UNFINISHED_STATUSES for j in jobs)
     return ReportLine(key, name, len(jobs), len(done), ahead, sum(j.duration_min for j in done))
 
@@ -337,7 +337,7 @@ class InMemoryRepository:
         skills = [_line(skill, skill, theirs) for skill, theirs in of(lambda j: j.skill).items()]
         return JobReport(
             span=span,
-            totals=ReportTotals.of(Counter(j.status for j in jobs)),
+            totals=ReportTotals.of(Counter((j.status, j.outcome) for j in jobs)),
             technicians=sorted(
                 technicians,
                 key=lambda x: (-x.completed, x.name is None, _alphabetical(x.name or ""), x.key),
@@ -357,6 +357,7 @@ class InMemoryRepository:
                 skill=j.skill,
                 priority=j.priority,
                 status=j.status,
+                outcome=j.outcome,
                 technician=names.get(j.technician_id) if j.technician_id else None,
                 customer_name=j.customer_name,
                 customer_phone=j.customer_phone,

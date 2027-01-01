@@ -141,8 +141,9 @@ async def _apply(
         start = assignment.scheduled_start
         if job is None or technician is None or start is None:
             continue
-        if job.status is not JobStatus.PENDING:
-            changed.append(_changed(job.id, f"it was {job.status} by the time the plan was saved"))
+        if not job.can_be_planned:
+            now_is = "waiting for a part" if job.status is JobStatus.PENDING else job.status
+            changed.append(_changed(job.id, f"it was {now_is} by the time the plan was saved"))
             continue
         try:
             technician.take(job, start, booked[technician.id], not_before=now)

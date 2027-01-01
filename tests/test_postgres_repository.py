@@ -10,6 +10,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -46,6 +47,7 @@ from dispatch_engine.domain import (
     TimeWindow,
     Unplaced,
     UnplacedReason,
+    VisitOutcome,
     day_bounds,
     local_day,
 )
@@ -992,3 +994,79 @@ async def test_leave_and_a_booking_at_once_cannot_both_win(session: AsyncSession
             assert sorted([on_leave.status_code // 100, booked.status_code // 100]) == [2, 4]
             loser = on_leave if on_leave.status_code == 409 else booked
             assert loser.json()["code"] in ("booked_during_leave", "on_leave")
+
+
+async def _booked(repo: PostgresRepository, **fields: Any) -> Job:
+    ada = await repo.add_technician(Technician(name="Ada", max_jobs=5, skills=frozenset({"x"})))
+    job = await repo.add_job(Job(title="No heat", skill="x", **fields))
+    ada.take(job, at(9), [])
+    await repo.update_job(job)
+    await repo.commit()
+    return job
+
+
+async def test_an_unfinished_visit_and_its_follow_up_are_stored(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="ada@firma.test")
+    visit = await _booked(repo, notes="Gate code 4512")
+
+    follow_up = visit.leave_incomplete(VisitOutcome.AWAITING_PARTS, "Fan motor")
+    await repo.update_job(visit)
+    await repo.add_job(follow_up)
+    await repo.commit()
+
+    for job in (visit, follow_up):
+        assert await repo.get_job(job.id) == job
+    assert (visit.outcome, follow_up.follows_job_id) == (VisitOutcome.AWAITING_PARTS, visit.id)
+    assert (await repo.list_job_events(visit.id))[-1].to_status is JobStatus.COMPLETED
+
+    follow_up.awaiting_parts = False
+    await repo.update_job(follow_up)
+    await repo.commit()
+    stored = await repo.get_job(follow_up.id)
+    assert stored is not None and not stored.awaiting_parts
+    assert (await repo.list_job_events(follow_up.id))[-1].kind is JobEventKind.EDITED
+
+
+@pytest.mark.parametrize(
+    ("change", "constraint"),
+    [
+        ("outcome = 'customer_absent'", "outcome_of_a_completed_job"),  # it is still booked
+        ("follows_job_id = id", "follows_job_and_outcome_together"),
+        ("follows_outcome = 'return_visit'", "follows_job_and_outcome_together"),
+    ],
+)
+async def test_the_database_refuses_half_a_follow_up(
+    session: AsyncSession, change: str, constraint: str
+) -> None:
+    await _booked(PostgresRepository(session, actor="test"))
+    with pytest.raises(IntegrityError, match=constraint):
+        await session.execute(text(f"UPDATE jobs SET {change}"))
+
+
+async def test_the_phone_and_the_office_at_once_open_one_follow_up(session: AsyncSession) -> None:
+    """The technician says it on the phone while the planner, who heard it on a call,
+    enters it too. Without the row lock both would find the visit still on, and the
+    customer's work would wait in the queue twice."""
+    visit = await _booked(PostgresRepository(session, actor="test"))
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        responses = await asyncio.gather(
+            *(
+                client.post(f"/v1/jobs/{visit.id}/incomplete", json={"outcome": "return_visit"})
+                for _ in range(3)
+            )
+        )
+
+    assert sorted(r.status_code for r in responses) == [200, 409, 409]
+    repo = PostgresRepository(session, actor="test")
+    assert len(await repo.list_jobs(status=[JobStatus.PENDING])) == 1

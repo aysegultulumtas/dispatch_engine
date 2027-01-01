@@ -73,6 +73,17 @@ _TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
 }
 
 
+class VisitOutcome(StrEnum):
+    """What kept a visit from finishing the work."""
+
+    CUSTOMER_ABSENT = "customer_absent"
+    AWAITING_PARTS = "awaiting_parts"
+    RETURN_VISIT = "return_visit"
+
+
+JOB_NOTES_MAX = 1000  # characters a job's notes can hold
+
+
 @dataclass(frozen=True)
 class TimeWindow:
     """When the technician may arrive (the customer's promised arrival window)."""
@@ -182,6 +193,9 @@ class Job:
     cancelled reachable from any non-terminal state. An assigned job can be moved
     to another technician or time, or sent back to pending, until the technician
     sets off.
+
+    A job is one visit. One that could not finish the work is completed with an
+    outcome, and the work goes on in a follow-up (see leave_incomplete).
     """
 
     title: str
@@ -200,11 +214,15 @@ class Job:
     device_label: str | None = None  # copied from it, as the technician sees it
     maintenance: bool = False  # finishing it sets the device's next maintenance date
     quoted_fee_kurus: int | None = None  # what the customer was told; owed is the report's fee
+    awaiting_parts: bool = False  # a run does not book it until they are here; people may
+    follows_job_id: UUID | None = None  # the visit whose work this one carries on
+    follows_outcome: VisitOutcome | None = None  # and why that one did not finish it
     status: JobStatus = JobStatus.PENDING
     technician_id: UUID | None = None
     scheduled_start: datetime | None = None
     report: ServiceReport | None = None  # filed on site or after (see file_report)
     completed_at: datetime | None = None
+    outcome: VisitOutcome | None = None  # on a completed job: the work is not done, and why
     paid_kurus: int = 0  # the sum of its payments
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -231,6 +249,16 @@ class Job:
         return self.status in OPEN_STATUSES
 
     @property
+    def is_done(self) -> bool:
+        """The work is finished, and not only the visit."""
+        return self.status is JobStatus.COMPLETED and self.outcome is None
+
+    @property
+    def can_be_planned(self) -> bool:
+        """Whether a run may book it."""
+        return self.status is JobStatus.PENDING and not self.awaiting_parts
+
+    @property
     def balance_kurus(self) -> int:
         """Still to be collected: the report's fee less what has been paid."""
         fee = self.report.fee_kurus if self.report else None
@@ -254,6 +282,7 @@ class Job:
             self.device_label,
             self.maintenance,
             self.quoted_fee_kurus,
+            self.awaiting_parts,
         )
 
     def use_device(self, device: Device) -> None:
@@ -286,6 +315,7 @@ class Job:
         self.device_label = updated.device_label
         self.maintenance = updated.maintenance
         self.quoted_fee_kurus = updated.quoted_fee_kurus
+        self.awaiting_parts = updated.awaiting_parts
 
     def follow_customer(self, before: Customer, after: Customer) -> bool:
         """Pick up a corrected name or phone if this job is still ahead and still
@@ -328,6 +358,38 @@ class Job:
         self.status = target
         if target is JobStatus.COMPLETED:
             self.completed_at = datetime.now(UTC)
+        if target in (JobStatus.COMPLETED, JobStatus.CANCELLED):
+            self.awaiting_parts = False  # nothing waits for them any more
+
+    def leave_incomplete(self, outcome: VisitOutcome, note: str | None) -> Job:
+        """End the visit with the work not done. Returns the job that carries the work on:
+        the same details, waiting for a new time, as the hours promised are gone. `note`,
+        in the words of whoever was there, heads its notes: which part, when to come."""
+        missing = self.awaiting_parts or outcome is VisitOutcome.AWAITING_PARTS
+        report = self.report
+        settled = report is not None and (report.under_warranty or bool(report.fee_kurus))
+        self.transition_to(JobStatus.COMPLETED)
+        self.outcome = outcome
+        return Job(
+            title=self.title,
+            skill=self.skill,
+            priority=self.priority,
+            duration_min=self.duration_min,
+            location=self.location,
+            address=self.address,
+            customer_id=self.customer_id,
+            customer_name=self.customer_name,
+            customer_phone=self.customer_phone,
+            notes=" · ".join(filter(None, (note, self.notes)))[:JOB_NOTES_MAX] or None,
+            device_id=self.device_id,
+            device_label=self.device_label,
+            maintenance=self.maintenance,
+            # Charged for this visit, or free under warranty: not to be asked for again.
+            quoted_fee_kurus=None if settled else self.quoted_fee_kurus,
+            awaiting_parts=missing,
+            follows_job_id=self.id,
+            follows_outcome=outcome,
+        )
 
     def file_report(self, report: ServiceReport) -> None:
         """Record or correct what the visit did; there has to have been a visit."""

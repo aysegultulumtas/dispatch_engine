@@ -128,6 +128,7 @@ def test_the_report_and_its_rows_over_http(client: TestClient, repo: InMemoryRep
     assert everything["totals"] == {
         "jobs": 5,
         "completed": 2,
+        "incomplete": {"customer_absent": 0, "awaiting_parts": 0, "return_visit": 0},
         "booked": 1,
         "waiting": 1,
         "cancelled": 1,
@@ -149,6 +150,7 @@ def test_the_report_and_its_rows_over_http(client: TestClient, repo: InMemoryRep
         "skill": "hvac",
         "priority": "normal",
         "status": "assigned",
+        "outcome": None,
         "technician": "Ada",
         "customer_name": None,
         "customer_phone": None,
