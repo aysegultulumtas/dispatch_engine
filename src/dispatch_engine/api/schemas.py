@@ -18,8 +18,10 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from dispatch_engine.domain import (
+    STANDARD_MESSAGES,
     Company,
     Customer,
+    CustomerMessage,
     CustomerTally,
     Device,
     DispatchRun,
@@ -30,6 +32,7 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobReport,
     JobStatus,
+    MessageKind,
     MoneySummary,
     Payment,
     PaymentMethod,
@@ -41,6 +44,7 @@ from dispatch_engine.domain import (
     Technician,
     TimeWindow,
     UnplacedReason,
+    own_wording,
 )
 from dispatch_engine.infra.accounts import MIN_PASSWORD, Account, Role
 
@@ -487,6 +491,10 @@ class CompanyWrite(RequestModel):
     phone: Annotated[str, Field(max_length=30)] | None = None
     email: Annotated[str, Field(max_length=254)] | None = None
     slip_note: Annotated[str, Field(max_length=1500)] | None = None
+    # Left out or empty: back to the standard text.
+    messages: dict[
+        MessageKind, Annotated[str, Field(max_length=600), AfterValidator(_storable)]
+    ] = Field(default_factory=dict)
 
     def to_domain(self) -> Company:
         return Company(
@@ -495,6 +503,7 @@ class CompanyWrite(RequestModel):
             phone=self.phone,
             email=self.email,
             slip_note=self.slip_note,
+            messages=own_wording(self.messages),
         )
 
 
@@ -514,6 +523,38 @@ class CompanyRead(BaseModel):
             email=c.email,
             slip_note=c.slip_note,
         )
+
+
+class CompanySettings(CompanyRead):
+    """`name` is empty until somebody fills the details in. `messages` are the texts
+    customers get now: the firm's own where it wrote one, else the standard."""
+
+    messages: dict[MessageKind, str]
+
+    @classmethod
+    def of(cls, company: Company | None) -> "CompanySettings":
+        company = company or Company(name="")
+        return cls(
+            **CompanyRead.from_domain(company).model_dump(),
+            messages=STANDARD_MESSAGES | company.messages,
+        )
+
+
+class CustomerMessageRead(BaseModel):
+    """`url` opens WhatsApp with the text written, for a person to read and send. It is
+    null when the customer left no number that could open."""
+
+    kind: MessageKind
+    text: str
+    url: str | None
+
+    @classmethod
+    def from_domain(cls, m: CustomerMessage) -> "CustomerMessageRead":
+        return cls(kind=m.kind, text=m.text, url=m.url)
+
+
+class MessageOpened(RequestModel):
+    kind: MessageKind
 
 
 class JobRead(BaseModel):
@@ -573,6 +614,19 @@ class JobRead(BaseModel):
             completed_at=j.completed_at,
             paid_kurus=j.paid_kurus,
             created_at=j.created_at,
+        )
+
+
+class MyJobRead(JobRead):
+    """A job on its technician's own list, with what its customer can be told now."""
+
+    message: CustomerMessageRead | None
+
+    @classmethod
+    def with_message(cls, j: Job, message: CustomerMessage | None) -> "MyJobRead":
+        return cls(
+            **JobRead.from_domain(j).model_dump(),
+            message=CustomerMessageRead.from_domain(message) if message else None,
         )
 
 

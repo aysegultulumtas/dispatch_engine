@@ -55,7 +55,7 @@ def shift_bounds(technician: Technician, day: date) -> tuple[datetime, datetime]
     )
 
 
-def _round(moment: datetime, up: bool) -> datetime:
+def round_to_slot(moment: datetime, up: bool) -> datetime:
     step = SLOT.total_seconds()
     slots = moment.timestamp() / step
     return datetime.fromtimestamp((math.ceil(slots) if up else math.floor(slots)) * step, UTC)
@@ -83,7 +83,7 @@ def check_fit(
 ) -> None:
     """Raise ScheduleConflict unless `job` can start at `start` for `technician`."""
     end = start + job.duration
-    if not_before is not None and start < _round(not_before, up=False):
+    if not_before is not None and start < round_to_slot(not_before, up=False):
         raise ScheduleConflict(f"{local_clock(start)} is in the past")
     if job.window is not None and not job.window.contains(start):
         raise ScheduleConflict(
@@ -121,9 +121,9 @@ def earliest_start(
     arrive after one of their booked jobs. Every other constraint only caps the
     start from above, so trying those candidates in order is exhaustive.
     """
-    floor = _round(not_before, up=True)
+    floor = round_to_slot(not_before, up=True)
     if job.window is not None:
-        floor = max(floor, _round(job.window.start, up=True))
+        floor = max(floor, round_to_slot(job.window.start, up=True))
         first, last = local_day(floor), local_day(job.window.end)
     else:
         first = local_day(floor)
@@ -136,7 +136,7 @@ def earliest_start(
         for other in booked:
             if other.id == job.id or other.scheduled_end is None:
                 continue
-            after_other = _round(other.scheduled_end + drive_time(other, job), up=True)
+            after_other = round_to_slot(other.scheduled_end + drive_time(other, job), up=True)
             if after_other > lower and local_day(after_other) == day:
                 candidates.add(after_other)
         for candidate in sorted(candidates):

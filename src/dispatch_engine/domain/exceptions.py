@@ -85,6 +85,12 @@ class JobHasPayments(DomainError):
     code = "job_has_payments"
 
 
+class UnknownMessageField(DomainError):
+    """A message text asks for something that cannot be filled in."""
+
+    code = "unknown_message_field"
+
+
 class InvalidTransition(DomainError):
     """Job status change is not allowed from the current state."""
 

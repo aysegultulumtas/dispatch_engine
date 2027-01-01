@@ -24,16 +24,19 @@ from dispatch_engine.domain import (
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
 from ..deps import Engine, Repository, spellings_in_use
+from ..messages import customer_messages
 from ..pagination import PageParams
 from ..schemas import (
     AssignRequest,
     CompanyRead,
+    CustomerMessageRead,
     Day,
     FirstDay,
     JobCreate,
     JobEventRead,
     JobRead,
     LastDay,
+    MessageOpened,
     NoteCreate,
     ServiceReportWrite,
     ServiceSlipRead,
@@ -181,6 +184,29 @@ async def add_note(
     technician or a dispatcher; it shows in the audit trail and the live feed."""
     job = await _job_or_404(repo, job_id, principal)
     event = await repo.add_note(job, payload.text)
+    await repo.commit()
+    return JobEventRead.from_domain(event)
+
+
+@router.get("/{job_id}/message")
+async def customer_message(
+    job_id: UUID, repo: Repository, principal: CurrentPrincipal
+) -> CustomerMessageRead | None:
+    """What the customer can be told now (the appointment, that the technician is on the
+    way, that it is done), or null. Nothing is sent from here: a person opens it."""
+    job = await _job_or_404(repo, job_id, principal)
+    message = (await customer_messages(repo, [job])).get(job.id)
+    return CustomerMessageRead.from_domain(message) if message else None
+
+
+@router.post("/{job_id}/messages", status_code=status.HTTP_201_CREATED)
+async def record_message_opened(
+    job_id: UUID, payload: MessageOpened, repo: Repository, principal: CurrentPrincipal
+) -> JobEventRead:
+    """Note in the history that somebody opened a message in WhatsApp; whether they then
+    sent it, only WhatsApp knows."""
+    job = await _job_or_404(repo, job_id, principal, for_update=True)
+    event = await repo.add_message_opened(job, payload.kind)
     await repo.commit()
     return JobEventRead.from_domain(event)
 

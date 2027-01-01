@@ -147,8 +147,16 @@ async def test_everyday_requests_leave_the_history_in_the_database(session: Asyn
         assert (await phone.post("/v1/auth/login", json=login)).status_code == 200
         with jobs_read() as seen:
             mine = (await phone.get("/v1/me/jobs")).json()
-    assert [j["title"] for j in mine] == ["Booked", "Waiting"]
-    assert not seen & past
+        assert [j["title"] for j in mine] == ["Booked", "Waiting"]
+        assert not seen & past
+
+        # On the way, the arrival told to the customer is worked out from the day's jobs.
+        step = await phone.post(f"/v1/jobs/{booked.id}/transition", json={"to": "en_route"})
+        assert step.status_code == 200
+        with jobs_read() as seen:
+            [driving, _] = (await phone.get("/v1/me/jobs")).json()
+        assert driving["message"]["kind"] == "on_the_way"
+        assert not seen & past
 
 
 FIRST = ("Çiğdem", "Cem", "Işıl", "İpek", "Şule", "Selin", "Ömer", "Osman", "Ünal", "Umut", "Kâzım")

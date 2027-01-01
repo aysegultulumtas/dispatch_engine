@@ -30,6 +30,7 @@ from dispatch_engine.domain import (
     GeoPoint,
     Job,
     JobStatus,
+    MessageKind,
     Payment,
     PaymentMethod,
     ServiceReport,
@@ -122,9 +123,16 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
         )
         visit.record_payment(paid.amount_kurus)
         await repo.add_payment(visit, paid)
-        await repo.save_company(Company(name="Firma Isı", slip_note="Parça: altı ay."))
+        await repo.save_company(
+            Company(
+                name="Firma Isı",
+                slip_note="Parça: altı ay.",
+                messages={MessageKind.DONE: "Bitti {müşteri}"},
+            )
+        )
         await repo.add_service_type(ServiceType("Kombi bakımı", "kombi", 45, 115_000))
         await repo.add_note(visit, "Ahmet Bey evde yoktu, komşusu 0535 000 00 00")
+        await repo.add_message_opened(visit, MessageKind.DONE)
         loose = await repo.add_job(
             Job(
                 title="Klima bakımı",
@@ -186,7 +194,8 @@ async def test_export_holds_everything_stored_and_no_password(
     assert "Salon kliması · AH-9090" in csv_of(files, "isler.csv")
     assert "Baymak seri 4711" in csv_of(files, "isler.csv")
     assert ";1250,50;" in csv_of(files, "isler.csv")
-    assert "Firma Isı;;;;Parça: altı ay." in csv_of(files, "firma.csv")
+    assert "Firma Isı;;;;Parça: altı ay.;;;Bitti {müşteri}" in csv_of(files, "firma.csv")
+    assert "Mesaj açıldı;Tamamlandı;Tamamlandı;Elif;İş bitti;" in csv_of(files, "is-gecmisi.csv")
     customers = csv_of(files, "musteriler.csv")
     assert "'=1+1 kapı şifresi" in customers  # never a formula in the spreadsheet
     assert "0533 999 88 77" in customers
@@ -246,6 +255,7 @@ async def test_erase_leaves_no_trace_of_one_person(
     assert ";1000,00;Nakit;;" in left and "elden" not in left  # the money stays, its note goes
     assert "Nakit 1000,00 TL" in left  # and so does its line in the history
     assert "komşusu" not in left  # the history note went too
+    assert "Mesaj açıldı;Tamamlandı;Tamamlandı;Elif;İş bitti;" in left  # which, never the words
     assert "AH-9090" not in left and "Salon" not in left and "MH-1" in left
     assert "Mehmet Kaya" in left and "dokunma" in left  # nobody else's
     assert card is not None and card.name == ERASED_NAME and card.deleted_at is not None

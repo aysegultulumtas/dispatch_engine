@@ -129,6 +129,14 @@ class Payment:
             raise ValueError("a payment is more than zero")
 
 
+class MessageKind(StrEnum):
+    """What a customer can be told about their visit (see messages.py)."""
+
+    APPOINTMENT = "appointment"
+    ON_THE_WAY = "on_the_way"
+    DONE = "done"
+
+
 @dataclass
 class Company:
     """The firm this installation belongs to, as it signs its service slips."""
@@ -138,6 +146,8 @@ class Company:
     phone: str | None = None
     email: str | None = None
     slip_note: str | None = None  # printed under every slip: warranty and liability terms
+    # The firm's own wording for its messages; a kind that is not here has the standard one.
+    messages: dict[MessageKind, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -446,6 +456,9 @@ class JobEventKind(StrEnum):
     DELETED = "deleted"  # removed from the board; the row and its history stay
     PAID = "paid"  # a payment was recorded; note is "<method> <kuruş>"
     PAYMENT_REMOVED = "payment_removed"  # and one taken back, same note
+    # Somebody opened a message to the customer in WhatsApp; note is its MessageKind.
+    # Whether they then sent it cannot be known here.
+    MESSAGE_OPENED = "message_opened"
 
 
 @dataclass

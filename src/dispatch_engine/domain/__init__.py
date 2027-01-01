@@ -16,9 +16,19 @@ from .exceptions import (
     ServiceTypeExists,
     SkillMismatch,
     TechnicianUnavailable,
+    UnknownMessageField,
 )
 from .explain import Leg, RunReport, Unplaced, UnplacedReason, explain_unplaced, legs_of
 from .geo import GeoPoint, distance_km, travel_minutes
+from .messages import (
+    MESSAGE_FIELDS,
+    STANDARD_MESSAGES,
+    CustomerMessage,
+    expected_arrival,
+    message_for,
+    own_wording,
+    whatsapp_number,
+)
 from .models import (
     OPEN_STATUSES,
     UNFINISHED_STATUSES,
@@ -32,6 +42,7 @@ from .models import (
     JobEvent,
     JobEventKind,
     JobStatus,
+    MessageKind,
     Payment,
     PaymentMethod,
     Priority,
@@ -65,8 +76,10 @@ from .skills import Spellings, match_key
 
 __all__ = [
     "BUSIEST_CUSTOMERS",
+    "MESSAGE_FIELDS",
     "OPEN_STATUSES",
     "OPERATING_TZ",
+    "STANDARD_MESSAGES",
     "UNFINISHED_STATUSES",
     "Assignment",
     "Booked",
@@ -75,6 +88,7 @@ __all__ = [
     "Company",
     "Customer",
     "CustomerHasOpenJobs",
+    "CustomerMessage",
     "CustomerTally",
     "Device",
     "DeviceNotOfCustomer",
@@ -93,6 +107,7 @@ __all__ = [
     "JobReport",
     "JobStatus",
     "Leg",
+    "MessageKind",
     "MoneySummary",
     "NoAvailableTechnician",
     "NoFeeToCollect",
@@ -115,6 +130,7 @@ __all__ = [
     "Technician",
     "TechnicianUnavailable",
     "TimeWindow",
+    "UnknownMessageField",
     "Unplaced",
     "UnplacedReason",
     "add_months",
@@ -123,11 +139,15 @@ __all__ = [
     "day_bounds",
     "distance_km",
     "earliest_start",
+    "expected_arrival",
     "explain_unplaced",
     "last_days",
     "legs_of",
     "local_day",
     "match_key",
+    "message_for",
+    "own_wording",
     "shift_bounds",
     "travel_minutes",
+    "whatsapp_number",
 ]

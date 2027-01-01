@@ -34,6 +34,7 @@ from dispatch_engine.domain import (
     Job,
     JobEventKind,
     JobStatus,
+    MessageKind,
     Payment,
     PaymentMethod,
     Priority,
@@ -501,14 +502,17 @@ async def test_audit_names_the_caller_and_keeps_notes(session: AsyncSession) -> 
         )
         note = await client.post(f"/v1/jobs/{job.id}/notes", json={"text": "gate code 4512"})
         assert note.status_code == 201
+        opened = await client.post(f"/v1/jobs/{job.id}/messages", json={"kind": "appointment"})
+        assert opened.status_code == 201
 
     events = await PostgresRepository(session, actor="test").list_job_events(job.id)
     assert [(e.kind, e.actor, e.note) for e in events] == [
         (JobEventKind.CREATED, "test", None),
         (JobEventKind.STATUS_CHANGED, "api-key", None),
         (JobEventKind.NOTE_ADDED, "api-key", "gate code 4512"),
+        (JobEventKind.MESSAGE_OPENED, "api-key", "appointment"),
     ]
-    assert events[0].seq < events[1].seq < events[2].seq
+    assert events[0].seq < events[1].seq < events[2].seq < events[3].seq
 
 
 async def test_run_report_and_legs_round_trip(session: AsyncSession) -> None:
@@ -694,6 +698,24 @@ async def test_service_reports_and_company_details_are_stored(session: AsyncSess
     assert await repo.get_company() == Company(name="Ada Klima Ltd")
     kinds = [e.kind for e in await repo.list_job_events(job.id)]
     assert kinds.count(JobEventKind.REPORTED) == 1
+
+
+async def test_opened_messages_and_the_firms_wording_are_stored(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="elif@firma.test")
+    job = await repo.add_job(Job(title="No heat", skill="hvac"))
+    opened = await repo.add_message_opened(job, MessageKind.APPOINTMENT)
+    own = {MessageKind.DONE: "Bitti, sayın {müşteri}"}
+    await repo.save_company(Company(name="Ada Klima", messages=own))
+    await repo.commit()
+
+    assert (opened.kind, opened.note) == (JobEventKind.MESSAGE_OPENED, "appointment")
+    assert (opened.actor, opened.to_status) == ("elif@firma.test", JobStatus.PENDING)
+    assert (await repo.list_job_events(job.id))[-1] == opened
+    assert await repo.list_job_events_after(opened.seq - 1, 10) == [opened]  # the live feed
+    assert await repo.get_company() == Company(name="Ada Klima", messages=own)
+    await repo.save_company(Company(name="Ada Klima"))
+    await repo.commit()
+    assert await repo.get_company() == Company(name="Ada Klima")
 
 
 async def test_service_types_and_the_quoted_fee_are_stored(session: AsyncSession) -> None:

@@ -28,6 +28,7 @@ from dispatch_engine.domain import (
     JobEvent,
     JobReport,
     JobStatus,
+    MessageKind,
     MoneySummary,
     Payment,
     ReportRow,
@@ -196,6 +197,7 @@ class Repository(Protocol):
     # Audit trail: update_job records every status/schedule change with the repository's actor.
     async def list_job_events(self, job_id: UUID) -> list[JobEvent]: ...
     async def add_note(self, job: Job, text: str) -> JobEvent: ...
+    async def add_message_opened(self, job: Job, kind: MessageKind) -> JobEvent: ...
     # Live feed: changes past a cursor in seq order, optionally only those that
     # concern one technician (now or before the change).
     async def list_job_events_after(

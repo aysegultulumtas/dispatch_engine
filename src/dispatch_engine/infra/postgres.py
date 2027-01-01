@@ -49,6 +49,7 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobReport,
     JobStatus,
+    MessageKind,
     MoneySummary,
     Payment,
     PaymentMethod,
@@ -912,8 +913,7 @@ class PostgresRepository:
             created_at=payment.created_at,
         )
         self._session.add(row)
-        self._payment_event(job, payment, JobEventKind.PAID)
-        await self._session.flush()
+        await self._payment_event(job, payment, JobEventKind.PAID)
 
     async def get_payment(self, payment_id: UUID) -> Payment | None:
         stmt = _payments().where(PaymentRow.id == payment_id)
@@ -965,23 +965,10 @@ class PostgresRepository:
         if row is None:
             raise ValueError(f"payment {payment.id} not found")
         row.deleted_at = datetime.now(UTC)
-        self._payment_event(job, payment, JobEventKind.PAYMENT_REMOVED)
+        await self._payment_event(job, payment, JobEventKind.PAYMENT_REMOVED)
 
-    def _payment_event(self, job: Job, payment: Payment, kind: JobEventKind) -> None:
-        self._session.add(
-            JobEventRow(
-                job_id=job.id,
-                kind=kind.value,
-                from_status=job.status.value,
-                to_status=job.status.value,
-                technician_id=job.technician_id,
-                from_technician_id=job.technician_id,
-                scheduled_start=job.scheduled_start,
-                note=f"{payment.method.value} {payment.amount_kurus}",
-                actor=self._actor,
-                created_at=datetime.now(UTC),
-            )
-        )
+    async def _payment_event(self, job: Job, payment: Payment, kind: JobEventKind) -> None:
+        await self._add_remark(job, kind, f"{payment.method.value} {payment.amount_kurus}")
 
     async def delete_job(self, job: Job) -> None:
         await self.lock_writes()
@@ -1008,16 +995,23 @@ class PostgresRepository:
         return [_job_event_to_domain(row) for row in rows]
 
     async def add_note(self, job: Job, text: str) -> JobEvent:
+        return await self._add_remark(job, JobEventKind.NOTE_ADDED, text)
+
+    async def add_message_opened(self, job: Job, kind: MessageKind) -> JobEvent:
+        return await self._add_remark(job, JobEventKind.MESSAGE_OPENED, kind.value)
+
+    async def _add_remark(self, job: Job, kind: JobEventKind, note: str) -> JobEvent:
+        """A line in the job's history that changes nothing about the job."""
         await self.lock_writes()
         row = JobEventRow(
             job_id=job.id,
-            kind=JobEventKind.NOTE_ADDED.value,
+            kind=kind.value,
             from_status=job.status.value,
             to_status=job.status.value,
             technician_id=job.technician_id,
             from_technician_id=job.technician_id,
             scheduled_start=job.scheduled_start,
-            note=text,
+            note=note,
             actor=self._actor,
             created_at=datetime.now(UTC),
         )
@@ -1053,6 +1047,7 @@ class PostgresRepository:
             phone=row.phone,
             email=row.email,
             slip_note=row.slip_note,
+            messages={MessageKind(kind): text for kind, text in row.messages.items()},
         )
 
     async def save_company(self, company: Company) -> None:
@@ -1062,6 +1057,7 @@ class PostgresRepository:
             "phone": company.phone,
             "email": company.email,
             "slip_note": company.slip_note,
+            "messages": {kind.value: text for kind, text in company.messages.items()},
         }
         # One statement: two people saving for the first time cannot collide.
         statement = insert(CompanyRow).values(id=1, **values)

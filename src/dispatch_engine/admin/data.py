@@ -55,9 +55,13 @@ _EVENT = {
     "reported": "Servis kaydı",
     "paid": "Ödeme alındı",
     "payment_removed": "Ödeme kaydı silindi",
+    "message_opened": "Mesaj açıldı",
 }
 _METHOD = {"cash": "Nakit", "card": "Kart", "transfer": "Havale/EFT"}
+_MESSAGE = {"appointment": "Randevu onayı", "on_the_way": "Yoldayım", "done": "İş bitti"}
 _PAYMENT_EVENTS = ("paid", "payment_removed")
+# Their note is a code the app wrote, not somebody's words.
+_CODED_EVENTS = (*_PAYMENT_EVENTS, "message_opened")
 _ROLE = {"admin": "Yönetici", "dispatcher": "Planlamacı", "technician": "Teknisyen"}
 
 # A spreadsheet runs a cell that starts with = + - @ as a formula; phone numbers and
@@ -76,8 +80,8 @@ class PersonRecords:
 
     def written_notes(self) -> list[JobEventRow]:
         """History entries holding somebody's words. A payment's note is only its
-        method and amount: the firm's books, which stay."""
-        return [e for e in self.events if e.note is not None and e.kind not in _PAYMENT_EVENTS]
+        method and amount (the firm's books, which stay), an opened message's which one."""
+        return [e for e in self.events if e.note is not None and e.kind not in _CODED_EVENTS]
 
     def owed_kurus(self) -> int:
         return sum(
@@ -138,7 +142,9 @@ def _lira(kurus: int | None) -> str:
 
 
 def _event_note(event: JobEventRow) -> str | None:
-    """A payment's note is "<method> <kuruş>" (see JobEventKind.PAID)."""
+    """A payment's note is "<method> <kuruş>", a message's its kind (see JobEventKind)."""
+    if event.kind == "message_opened":
+        return _MESSAGE.get(event.note or "", event.note)
     if event.kind not in _PAYMENT_EVENTS or not event.note:
         return event.note
     method, _, amount = event.note.partition(" ")
@@ -438,8 +444,13 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
         )
         companies = (await session.execute(select(CompanyRow))).scalars()
         files["firma.csv"] = _csv(
-            ["Unvan", "Adres", "Telefon", "E-posta", "Fiş altı metni"],
-            ([c.name, c.address, c.phone, c.email, c.slip_note] for c in companies),
+            ["Unvan", "Adres", "Telefon", "E-posta", "Fiş altı metni"]
+            + [f"Mesaj: {name}" for name in _MESSAGE.values()],
+            (
+                [c.name, c.address, c.phone, c.email, c.slip_note]
+                + [c.messages.get(kind) for kind in _MESSAGE]
+                for c in companies
+            ),
         )
         accounts = (await session.execute(select(AccountRow).order_by(AccountRow.email))).scalars()
         files["hesaplar.csv"] = _csv(  # never the password hashes

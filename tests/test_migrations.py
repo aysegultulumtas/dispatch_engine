@@ -125,3 +125,32 @@ def test_different_spellings_of_a_skill_become_one(alembic: Config) -> None:
     assert stored() == merged
     command.upgrade(alembic, "head")
     assert stored() == merged
+
+
+def test_undoing_messages_leaves_a_history_the_older_code_can_read(alembic: Config) -> None:
+    """It knows no such event: one left behind would break that job's history and
+    the live feed of every screen."""
+    command.upgrade(alembic, "head")
+    job = uuid4()
+    run(
+        sa.text(
+            "INSERT INTO jobs (id, title, skill, status) VALUES (:id, 'x', 'x', 'pending')"
+        ).bindparams(id=job),
+        *(
+            sa.text(
+                "INSERT INTO job_events (id, job_id, kind, from_status, to_status, actor)"
+                " VALUES (:id, :job, :kind, 'pending', 'pending', 'x')"
+            ).bindparams(id=uuid4(), job=job, kind=kind)
+            for kind in ("created", "message_opened")
+        ),
+        sa.text("INSERT INTO company (id, name, messages) VALUES (1, 'Ada', '{\"done\": \"x\"}')"),
+    )
+
+    command.downgrade(alembic, "72e6a7c0d71c")
+    [kinds, companies] = run(
+        sa.text("SELECT kind FROM job_events"), sa.text("SELECT name FROM company")
+    )
+    assert ([k for (k,) in kinds], [n for (n,) in companies]) == (["created"], ["Ada"])
+
+    command.upgrade(alembic, "head")  # the standard texts again
+    assert run(sa.text("SELECT messages FROM company"))[0][0][0] == {}

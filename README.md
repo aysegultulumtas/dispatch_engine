@@ -49,6 +49,10 @@ a switch in the header.
   spreadsheets (CSV), with a preview that says which rows are left out and why.
 - A printable service slip per visit: the firm's details, the customer, what
   was done, the fee or "under warranty", and places to sign.
+- A WhatsApp button on every job, also on the technician's phone, with the
+  message that fits it now already written: the appointment, "on the way" with
+  the estimated arrival, or done with the price. A person reads it and presses
+  send; the app sends nothing. The firm can word the three texts itself.
 - Customers' appliances (serial number, warranty, maintenance interval) and a
   list of those due for periodic maintenance, overdue first: call the customer
   or open the visit from there. Finishing it sets the next date.
@@ -315,6 +319,8 @@ the root so probes never depend on an API version.
 | POST   | `/v1/jobs/{id}/transition`      | `{to: en_route\|on_site\|completed\|cancelled}` |
 | POST   | `/v1/jobs/{id}/complete`        | same as transition to `completed`               |
 | POST   | `/v1/jobs/{id}/notes`           | `{text}`; a note on the job's record, by its technician or a dispatcher |
+| GET    | `/v1/jobs/{id}/message`         | what the customer can be told now, `{kind: appointment\|on_the_way\|done, text, url}`, or `null`; `url` opens WhatsApp with the text written, and is `null` without a mobile number |
+| POST   | `/v1/jobs/{id}/messages`        | `{kind}`; note in the history that the message was opened (not sent: that cannot be known) |
 | PUT    | `/v1/jobs/{id}/report`          | `{work_done, device?, under_warranty?, fee_kurus?}`; once the technician is on site, by them or a dispatcher; no fee under warranty |
 | GET    | `/v1/jobs/{id}/slip`            | the job with the firm's details and the technician's name, to print |
 | POST   | `/v1/jobs/{id}/payments`        | `{amount_kurus, method: cash\|card\|transfer, received_on?, note?}`; at most what is still owed, by the job's technician or a dispatcher (only a dispatcher may date it back) |
@@ -324,7 +330,7 @@ the root so probes never depend on an API version.
 | GET    | `/v1/payments/summary`          | what is owed today over all visits, and what came in since `?since=`, by method (dispatchers) |
 | GET    | `/v1/reports`                   | jobs counted by status, technician, skill and busiest customer; `?days=7` for the last seven, all without it (dispatchers) |
 | GET    | `/v1/reports/jobs`              | the jobs behind it in one answer, for a spreadsheet; `?from=` and `?to=` (dispatchers) |
-| GET, PUT | `/v1/company`                 | `{name, address?, phone?, email?, slip_note?}`; who the slips are issued by, and the terms printed under them (dispatchers) |
+| GET, PUT | `/v1/company`                 | `{name, address?, phone?, email?, slip_note?, messages?}`; who the slips are issued by, the terms printed under them, and the text of each message to customers (left out or empty: the standard one) (dispatchers) |
 | POST   | `/v1/dispatch-runs`             | `202`; queues "dispatch every pending job"      |
 | GET    | `/v1/dispatch-runs`             | recent runs, newest first                       |
 | GET    | `/v1/dispatch-runs/{id}`        | status, bookings with their drive, and the run's explanation |
@@ -334,7 +340,7 @@ the root so probes never depend on an API version.
 | POST   | `/v1/auth/login`, `/v1/auth/logout`; GET `/v1/auth/me` | session sign-in |
 | POST   | `/v1/auth/password`             | `{current_password, new_password}`; your other sessions end |
 | GET    | `/v1/auth/demo`                 | open to all: `{demo}`, so the UI knows which it serves |
-| GET    | `/v1/me/jobs`                   | the signed-in technician's day                  |
+| GET    | `/v1/me/jobs`                   | the signed-in technician's day, each job with its `message` |
 | POST   | `/v1/admin/demo/reset`          | admin only; reload the demo day (refused unless the database is a demo) |
 | GET    | `/health`                       | liveness, no dependencies checked               |
 | GET    | `/ready`                        | readiness, pings Postgres + Redis               |
@@ -355,6 +361,24 @@ Completing a job marked `maintenance` records that day as the device's last
 maintenance, in the same transaction, and sets the next one an interval later
 (the same day of the month, or the month's last day). A repair visit on the
 same device changes nothing.
+
+### Messages to customers
+
+`domain/messages.py` decides which message fits a job and what it says; the web
+app only shows the link. A text is filled in from the job: `{müşteri}`, `{iş}`,
+`{teknisyen}`, `{gün}`, `{saat}`, `{varış}`, `{ücret}`, `{firma}`, `{telefon}`.
+A line asking for something unknown is left out whole, and a text with a field
+that does not exist is refused when it is saved.
+
+- **The number** becomes `wa.me`'s: `0532 111 22 33`, `+90 532…` and `532…` are
+  all `90532…`, a number from abroad keeps its country code, and a landline or
+  half a number gives no link.
+- **The estimated arrival** is the moment the technician set off plus the same
+  drive estimate the optimizer uses, from their previous job that day or from
+  home, rounded up to five minutes and never before the promised hours. Without
+  both places on the map, no arrival is told.
+- **Only information.** Under Turkish law (6563, İYS) a message that advertises
+  or greets needs the customer's consent, so no standard text does either.
 
 ### Authentication and roles
 
@@ -458,8 +482,8 @@ already pauses batch dispatch, does not take the whole API with it.
 ### Audit trail
 
 Every job's creation, status change (`pending→assigned`, `assigned→completed`),
-reschedule, note, service report and payment is appended to `job_events` with the
-actor that caused it:
+reschedule, note, service report, payment and opened message is appended to
+`job_events` with the actor that caused it:
 the signed-in person's email, `api-key` for the machine key, or
 `worker:<run_id>` for a batch run. `GET /v1/jobs/{id}/events` returns them
 oldest first. Rows are never updated or deleted. Removing a job or a technician
@@ -548,7 +572,8 @@ Deliberately out of scope for the pilot:
 
 - multi-tenancy, subscription billing, online card payments and e-invoices
   (payments taken are recorded, not processed)
-- SMS or email notifications to customers, a customer portal
+- messages that send themselves (SMS, email, WhatsApp's business API), a
+  customer portal
 - offline mode, photos and signatures, a native mobile app
 - inventory and parts
 - routing on the real road network (OSRM or a commercial API) instead of

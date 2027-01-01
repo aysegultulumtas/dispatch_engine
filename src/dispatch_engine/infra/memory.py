@@ -22,6 +22,7 @@ from dispatch_engine.domain import (
     JobEventKind,
     JobReport,
     JobStatus,
+    MessageKind,
     MoneySummary,
     Payment,
     PaymentMethod,
@@ -426,20 +427,7 @@ class InMemoryRepository:
         self._payment_event(job, payment, JobEventKind.PAYMENT_REMOVED)
 
     def _payment_event(self, job: Job, payment: Payment, kind: JobEventKind) -> None:
-        self._job_events.append(
-            JobEvent(
-                job_id=job.id,
-                kind=kind,
-                from_status=job.status,
-                to_status=job.status,
-                technician_id=job.technician_id,
-                from_technician_id=job.technician_id,
-                scheduled_start=job.scheduled_start,
-                note=f"{payment.method.value} {payment.amount_kurus}",
-                actor=self._actor,
-                seq=len(self._job_events) + 1,
-            )
-        )
+        self._add_remark(job, kind, f"{payment.method.value} {payment.amount_kurus}")
 
     async def delete_job(self, job: Job) -> None:
         del self._jobs[job.id]
@@ -457,15 +445,21 @@ class InMemoryRepository:
         )
 
     async def add_note(self, job: Job, text: str) -> JobEvent:
+        return self._add_remark(job, JobEventKind.NOTE_ADDED, text)
+
+    async def add_message_opened(self, job: Job, kind: MessageKind) -> JobEvent:
+        return self._add_remark(job, JobEventKind.MESSAGE_OPENED, kind.value)
+
+    def _add_remark(self, job: Job, kind: JobEventKind, note: str) -> JobEvent:
         event = JobEvent(
             job_id=job.id,
-            kind=JobEventKind.NOTE_ADDED,
+            kind=kind,
             from_status=job.status,
             to_status=job.status,
             technician_id=job.technician_id,
             from_technician_id=job.technician_id,
             scheduled_start=job.scheduled_start,
-            note=text,
+            note=note,
             actor=self._actor,
             seq=len(self._job_events) + 1,
         )

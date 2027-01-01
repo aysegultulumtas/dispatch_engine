@@ -169,6 +169,8 @@ class CompanyRow(Base):
     phone: Mapped[str | None] = mapped_column(String(30))
     email: Mapped[str | None] = mapped_column(String(254))
     slip_note: Mapped[str | None] = mapped_column(String(1500))
+    # {"<MessageKind>": "<text>"}: only the messages the firm worded itself.
+    messages: Mapped[dict[str, str]] = mapped_column(JSONB, server_default=text("'{}'"))
 
 
 class PaymentRow(TimestampedRow, Base):
