@@ -20,9 +20,11 @@ from sqlalchemy import (
     case,
     delete,
     func,
+    literal,
     or_,
     select,
     tuple_,
+    union_all,
     update,
 )
 from sqlalchemy import cast as sql_cast
@@ -56,6 +58,7 @@ from dispatch_engine.domain import (
     ReportTotals,
     RunReport,
     ServiceReport,
+    ServiceType,
     Span,
     Technician,
     TimeWindow,
@@ -75,6 +78,7 @@ from .orm import (
     JobEventRow,
     JobRow,
     PaymentRow,
+    ServiceTypeRow,
     TechnicianRow,
 )
 from .repository import ACCENTED, EVER, PLAIN, Keyset, Search
@@ -163,6 +167,24 @@ def _write_device(row: DeviceRow, device: Device) -> None:
     row.notes = device.notes
 
 
+def _service_type_to_domain(row: ServiceTypeRow) -> ServiceType:
+    return ServiceType(
+        id=row.id,
+        name=row.name,
+        skill=row.skill,
+        duration_min=row.duration_min,
+        fee_kurus=row.fee_kurus,
+        created_at=row.created_at,
+    )
+
+
+def _write_service_type(row: ServiceTypeRow, service: ServiceType) -> None:
+    row.name = service.name
+    row.skill = service.skill
+    row.duration_min = service.duration_min
+    row.fee_kurus = service.fee_kurus
+
+
 def _job_to_domain(row: JobRow) -> Job:
     return Job(
         id=row.id,
@@ -184,6 +206,7 @@ def _job_to_domain(row: JobRow) -> Job:
         device_id=row.device_id,
         device_label=row.device_label,
         maintenance=row.maintenance,
+        quoted_fee_kurus=row.quoted_fee_kurus,
         status=JobStatus(row.status),
         technician_id=row.technician_id,
         scheduled_start=row.scheduled_start,
@@ -232,6 +255,7 @@ def _write_job(row: JobRow, job: Job) -> None:
     row.device_id = job.device_id
     row.device_label = job.device_label
     row.maintenance = job.maintenance
+    row.quoted_fee_kurus = job.quoted_fee_kurus
     row.technician_id = job.technician_id
     row.scheduled_start = job.scheduled_start
     row.work_done = job.report.work_done if job.report else None
@@ -360,6 +384,10 @@ def _customers() -> Select[tuple[CustomerRow]]:
 
 def _devices() -> Select[tuple[DeviceRow]]:
     return select(DeviceRow).where(DeviceRow.deleted_at.is_(None))
+
+
+def _service_types() -> Select[tuple[ServiceTypeRow]]:
+    return select(ServiceTypeRow).where(ServiceTypeRow.deleted_at.is_(None))
 
 
 def _jobs() -> Select[tuple[JobRow]]:
@@ -610,6 +638,60 @@ class PostgresRepository:
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
         return [_job_to_domain(row) for row in rows]
 
+    async def add_service_type(self, service: ServiceType) -> ServiceType:
+        await self.lock_writes()
+        row = ServiceTypeRow(id=service.id, created_at=service.created_at)
+        _write_service_type(row, service)
+        self._session.add(row)
+        await self._session.flush()
+        return service
+
+    async def get_service_type(self, service_type_id: UUID) -> ServiceType | None:
+        stmt = _service_types().where(ServiceTypeRow.id == service_type_id)
+        row = (await self._session.execute(stmt, execution_options=_FRESH)).scalar_one_or_none()
+        return _service_type_to_domain(row) if row else None
+
+    async def list_service_types(
+        self, limit: int | None = None, after: tuple[str, UUID] | None = None
+    ) -> list[ServiceType]:
+        name = ServiceTypeRow.name.collate(_TURKISH)
+        stmt = _service_types().order_by(name, ServiceTypeRow.id)
+        if after is not None:
+            stmt = stmt.where(tuple_(name, ServiceTypeRow.id) > after)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()
+        return [_service_type_to_domain(row) for row in rows]
+
+    async def update_service_type(self, service: ServiceType) -> None:
+        await self.lock_writes()
+        row = await self._session.get(ServiceTypeRow, service.id)
+        if row is None:
+            raise ValueError(f"service type {service.id} not found")
+        _write_service_type(row, service)
+
+    async def delete_service_type(self, service: ServiceType) -> None:
+        await self.lock_writes()
+        row = await self._session.get(ServiceTypeRow, service.id)
+        if row is None:
+            raise ValueError(f"service type {service.id} not found")
+        row.deleted_at = datetime.now(UTC)
+
+    async def list_skills(self) -> list[str]:
+        held = func.unnest(TechnicianRow.skills).label("skill")
+        written = union_all(
+            select(held, literal(1).label("rank")).where(TechnicianRow.deleted_at.is_(None)),
+            select(ServiceTypeRow.skill, literal(2)).where(ServiceTypeRow.deleted_at.is_(None)),
+            select(DeviceRow.skill, literal(3)).where(DeviceRow.deleted_at.is_(None)),
+            select(JobRow.skill, literal(3)).where(
+                JobRow.deleted_at.is_(None), JobRow.status.in_(_UNFINISHED)
+            ),
+        ).subquery()
+        skill = written.c.skill
+        stmt = select(skill).group_by(skill)
+        stmt = stmt.order_by(func.min(written.c.rank), skill.collate("C"))
+        return list((await self._session.execute(stmt)).scalars())
+
     async def add_job(self, job: Job) -> Job:
         await self.lock_writes()
         row = JobRow(id=job.id, created_at=job.created_at)
@@ -651,9 +733,11 @@ class PostgresRepository:
         technician_id: UUID | None = None,
         customer_id: UUID | None = None,
         span: Span = EVER,
+        latest: bool = False,
     ) -> list[Job]:
-        position = tuple_(_WHEN if unpaid else JobRow.created_at, JobRow.id)
-        stmt = _jobs().where(*_within(span)).order_by(*position)
+        position = tuple_(_WHEN if unpaid or latest else JobRow.created_at, JobRow.id)
+        stmt = _jobs().where(*_within(span))
+        stmt = stmt.order_by(*(p.desc() if latest else p for p in position))
         if unpaid:
             stmt = stmt.where(_OWED)
         if status is not None:
@@ -670,7 +754,7 @@ class PostgresRepository:
                 )
             )
         if after is not None:
-            stmt = stmt.where(position > after)
+            stmt = stmt.where(position < after if latest else position > after)
         if limit is not None:
             stmt = stmt.limit(limit)
         rows = (await self._session.execute(stmt, execution_options=_FRESH)).scalars().all()

@@ -32,12 +32,20 @@ from dispatch_engine.domain import (
     PaymentMethod,
     Priority,
     ServiceReport,
+    ServiceType,
     Technician,
     TimeWindow,
     add_months,
 )
 from dispatch_engine.infra.accounts import Role, hash_password
-from dispatch_engine.infra.orm import AccountRow, CompanyRow, CustomerRow, JobRow, TechnicianRow
+from dispatch_engine.infra.orm import (
+    AccountRow,
+    CompanyRow,
+    CustomerRow,
+    JobRow,
+    ServiceTypeRow,
+    TechnicianRow,
+)
 from dispatch_engine.infra.postgres import PostgresRepository
 
 SEED = 2026
@@ -250,6 +258,23 @@ def demo_devices(day: date, customers: list[Customer], jobs: list[Job]) -> list[
     return list(devices.values())
 
 
+# What the demo's office picks from: (name, skill, minutes, fee in kuruş). Made-up prices.
+SERVICES = (
+    ("Boiler annual service", "hvac", 45, 120_000),
+    ("Heating fault", "hvac", 60, 85_000),
+    ("AC service", "hvac", 45, 95_000),
+    ("Electrical fault", "electrical", 60, 90_000),
+    ("EV charger installation", "electrical", 120, None),
+    ("Plumbing repair", "plumbing", 60, 95_000),
+    ("Water heater replacement", "plumbing", 120, None),
+    ("Appliance repair", "appliance", 60, 90_000),
+)
+
+
+def demo_service_types() -> list[ServiceType]:
+    return [ServiceType(*service) for service in SERVICES]
+
+
 # Visits of the past two weeks: (days before the demo day, fee, paid, method).
 # Some of the money is still out, so the collections page has work on it.
 HISTORY = (
@@ -311,6 +336,7 @@ _WIPE = (
     "DELETE FROM dispatch_runs",
     "DELETE FROM idempotency_keys",
     "DELETE FROM company",
+    "DELETE FROM service_types",
 )
 
 # Fictional: whatever a visitor typed over it is gone at the next reset.
@@ -331,6 +357,8 @@ async def reset_demo(session: AsyncSession, day: date) -> tuple[int, int]:
         await session.execute(text(statement))
     technicians, jobs = build_demo(day)
     await repo.save_company(DEMO_COMPANY)
+    for service in demo_service_types():
+        await repo.add_service_type(service)
     for technician in technicians:
         await repo.add_technician(technician)
     customers = demo_customers(jobs)
@@ -399,7 +427,7 @@ async def holds_real_data(session: AsyncSession) -> bool:
     demo's public sign-ins and then be wiped twice a day."""
     if await demo_loaded_at(session) is not None:
         return False
-    for row in (AccountRow, TechnicianRow, CustomerRow, JobRow, CompanyRow):
+    for row in (AccountRow, TechnicianRow, CustomerRow, JobRow, CompanyRow, ServiceTypeRow):
         if await session.scalar(select(row.id).limit(1)) is not None:
             return True
     return False

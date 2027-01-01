@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from dispatch_engine.domain import OPEN_STATUSES, Job, Technician
+from dispatch_engine.domain import OPEN_STATUSES, Job, Spellings, Technician
 from dispatch_engine.infra.accounts import (
     AccountStore,
     EmailTaken,
@@ -13,7 +13,7 @@ from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 from dispatch_engine.infra.repository import by_created
 
 from ..csv_import import CSV_BODY, technicians_in
-from ..deps import Repository
+from ..deps import Repository, spellings_in_use
 from ..pagination import PageParams
 from ..schemas import (
     ImportResult,
@@ -49,9 +49,16 @@ async def _locked(repo: RepositoryProtocol, technician_id: UUID) -> tuple[Techni
     return technician, await repo.list_jobs(technician_id=technician_id, status=OPEN_STATUSES)
 
 
+def _spelled(payload: TechnicianCreate, spellings: Spellings) -> Technician:
+    technician = payload.to_domain()
+    technician.skills = frozenset(spellings.spell(s) for s in payload.skills)
+    return technician
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_technician(payload: TechnicianCreate, repo: Repository) -> TechnicianRead:
-    technician = await repo.add_technician(payload.to_domain())
+    spellings = await spellings_in_use(repo)
+    technician = await repo.add_technician(_spelled(payload, spellings))
     await repo.commit()
     return TechnicianRead.from_domain(technician)
 
@@ -67,7 +74,8 @@ async def list_technicians(
 @router.post("/import/preview", openapi_extra=CSV_BODY)
 async def preview_technician_import(request: Request, repo: Repository) -> ImportResult:
     """What importing this CSV file would add. Writes nothing."""
-    _, result = technicians_in(await request.body(), await repo.list_technicians())
+    spellings = Spellings(await repo.list_skills())
+    _, result = technicians_in(await request.body(), await repo.list_technicians(), spellings)
     return result
 
 
@@ -76,8 +84,8 @@ async def import_technicians(request: Request, repo: Repository) -> ImportResult
     """Add a CSV file's technicians in one transaction, without sign-ins. Bad rows
     and names already registered are left out and listed."""
     raw = await request.body()
-    await repo.lock_writes()  # two imports at once must not both add a row
-    new, result = technicians_in(raw, await repo.list_technicians())
+    spellings = await spellings_in_use(repo)  # and two imports cannot both add a row
+    new, result = technicians_in(raw, await repo.list_technicians(), spellings)
     for technician in new:
         await repo.add_technician(technician)
     await repo.commit()
@@ -89,8 +97,9 @@ async def update_technician(
     technician_id: UUID, payload: TechnicianCreate, repo: Repository
 ) -> TechnicianRead:
     """Replace a technician's details; refused (409) if booked work would break."""
+    spellings = await spellings_in_use(repo)
     technician, open_jobs = await _locked(repo, technician_id)
-    technician.revise(payload.to_domain(), open_jobs)
+    technician.revise(_spelled(payload, spellings), open_jobs)
     await repo.update_technician(technician)
     await repo.commit()
     return TechnicianRead.from_domain(technician)

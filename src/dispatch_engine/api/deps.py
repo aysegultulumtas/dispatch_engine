@@ -8,7 +8,7 @@ from fastapi import Depends, Request
 from rq import Queue
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dispatch_engine.domain import DispatchEngine
+from dispatch_engine.domain import DispatchEngine, Spellings
 from dispatch_engine.infra.db import async_session_maker
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.infra.queue import dispatch_queue
@@ -26,6 +26,14 @@ def get_repository(
     session: Annotated[AsyncSession, Depends(get_db_session)], principal: CurrentPrincipal
 ) -> RepositoryProtocol:
     return PostgresRepository(session, actor=principal.actor)
+
+
+async def spellings_in_use(repo: RepositoryProtocol) -> Spellings:
+    """How every skill is written now, for a write that brings one in. Call it first:
+    it queues behind other writers, or two requests at once could each store their own
+    spelling of a new skill."""
+    await repo.lock_writes()
+    return Spellings(await repo.list_skills())
 
 
 def get_engine(request: Request) -> DispatchEngine:

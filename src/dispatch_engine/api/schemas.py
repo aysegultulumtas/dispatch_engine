@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -36,6 +37,7 @@ from dispatch_engine.domain import (
     ReportLine,
     RunReport,
     ServiceReport,
+    ServiceType,
     Technician,
     TimeWindow,
     UnplacedReason,
@@ -81,6 +83,9 @@ class RequestModel(BaseModel):
 
 SearchText = Annotated[str, Field(max_length=100), AfterValidator(_storable)]
 NonEmptyStr = Annotated[str, Field(min_length=1, max_length=100)]
+# For what is compared with others of its kind: spaces alone are no answer.
+Trimmed = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Kurus = Annotated[int, Field(ge=0, le=100_000_000)]  # up to 1 000 000 TL
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
 
@@ -93,7 +98,7 @@ def _both_or_neither(a: object, b: object, what: str) -> None:
 class TechnicianCreate(RequestModel):
     name: NonEmptyStr
     max_jobs: int = Field(ge=1, le=100)
-    skills: list[NonEmptyStr] = Field(min_length=1)
+    skills: list[Trimmed] = Field(min_length=1)
     home_lat: Latitude | None = None
     home_lng: Longitude | None = None
     shift_start: time = time(8, 0)
@@ -220,7 +225,7 @@ class DeviceDetails(RequestModel):
     maintenance and the interval (no interval: no periodic maintenance)."""
 
     name: NonEmptyStr
-    skill: NonEmptyStr
+    skill: Trimmed
     serial_number: Annotated[str, Field(max_length=60)] | None = None
     warranty_until: Day | None = None
     interval_months: Annotated[int, Field(ge=1, le=60)] | None = 12
@@ -303,7 +308,7 @@ class ImportResult(BaseModel):
 
 class JobCreate(RequestModel):
     title: Annotated[str, Field(min_length=1, max_length=200)]
-    skill: NonEmptyStr
+    skill: Trimmed
     priority: Priority = Priority.NORMAL
     duration_min: int = Field(default=60, ge=5, le=480)
     window_start: Moment | None = None
@@ -317,6 +322,7 @@ class JobCreate(RequestModel):
     notes: Annotated[str, Field(max_length=1000)] | None = None
     device_id: UUID | None = None  # one of the customer's appliances
     maintenance: bool = False  # a periodic maintenance visit for that device
+    quoted_fee_kurus: Kurus | None = None  # what the customer was told it will cost
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -346,7 +352,47 @@ class JobCreate(RequestModel):
             customer_phone=self.customer_phone,
             notes=self.notes,
             maintenance=self.maintenance,
+            quoted_fee_kurus=self.quoted_fee_kurus,
         )
+
+
+class ServiceTypeWrite(RequestModel):
+    name: Trimmed
+    skill: Trimmed
+    duration_min: int = Field(default=60, ge=5, le=480)
+    fee_kurus: Kurus | None = None  # empty: priced on site
+
+    def to_domain(self) -> ServiceType:
+        return ServiceType(
+            name=self.name,
+            skill=self.skill,
+            duration_min=self.duration_min,
+            fee_kurus=self.fee_kurus,
+        )
+
+
+class ServiceTypeRead(BaseModel):
+    id: UUID
+    name: str
+    skill: str
+    duration_min: int
+    fee_kurus: int | None
+
+    @classmethod
+    def from_domain(cls, s: ServiceType) -> "ServiceTypeRead":
+        return cls(
+            id=s.id,
+            name=s.name,
+            skill=s.skill,
+            duration_min=s.duration_min,
+            fee_kurus=s.fee_kurus,
+        )
+
+
+class StarterSetRead(BaseModel):
+    key: str
+    name: str  # of the trade
+    services: list[str]  # the names of what it would add
 
 
 class ServiceReportWrite(RequestModel):
@@ -355,7 +401,7 @@ class ServiceReportWrite(RequestModel):
     work_done: Annotated[str, Field(min_length=1, max_length=2000)]
     device: Annotated[str, Field(max_length=200)] | None = None
     under_warranty: bool = False
-    fee_kurus: Annotated[int, Field(ge=0, le=100_000_000)] | None = None  # up to 1 000 000 TL
+    fee_kurus: Kurus | None = None
 
     @model_validator(mode="after")
     def _not_blank(self) -> Self:
@@ -490,6 +536,7 @@ class JobRead(BaseModel):
     device_id: UUID | None
     device_label: str | None
     maintenance: bool
+    quoted_fee_kurus: int | None  # told when it was booked; what is owed is report.fee_kurus
     scheduled_start: datetime | None
     scheduled_end: datetime | None
     report: ServiceReportRead | None
@@ -519,6 +566,7 @@ class JobRead(BaseModel):
             device_id=j.device_id,
             device_label=j.device_label,
             maintenance=j.maintenance,
+            quoted_fee_kurus=j.quoted_fee_kurus,
             scheduled_start=j.scheduled_start,
             scheduled_end=j.scheduled_end,
             report=ServiceReportRead.from_domain(j.report) if j.report else None,

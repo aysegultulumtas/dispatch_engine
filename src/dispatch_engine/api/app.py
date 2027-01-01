@@ -36,6 +36,7 @@ from .routes import (
     me,
     payments,
     reports,
+    service_types,
     technicians,
 )
 from .security import TRUSTED_ORIGINS, expected_api_key
@@ -97,6 +98,7 @@ def create_app() -> FastAPI:
     data.include_router(customers.router)
     data.include_router(devices.router)
     data.include_router(company.router)
+    data.include_router(service_types.router)
     data.include_router(jobs.router)
     data.include_router(payments.router)
     data.include_router(reports.router)

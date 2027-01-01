@@ -7,7 +7,6 @@ schemas the single-record endpoints use."""
 import csv
 import io
 import re
-import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, time
@@ -17,7 +16,14 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from dispatch_engine.domain import Customer, Device, GeoPoint, Technician
+from dispatch_engine.domain import (
+    Customer,
+    Device,
+    GeoPoint,
+    Spellings,
+    Technician,
+    match_key,
+)
 
 from .schemas import (
     CustomerCreate,
@@ -144,12 +150,6 @@ _FIELD_COLUMN = {
     "home_lat": "location",
     "home_lng": "location",
 }
-
-
-def match_key(text: str) -> str:
-    """For comparing only: case, Turkish letters, spaces and punctuation don't count."""
-    folded = unicodedata.normalize("NFKD", text.casefold()).replace("ı", "i")
-    return "".join(c for c in folded if c.isalnum())
 
 
 @dataclass(frozen=True)
@@ -392,14 +392,11 @@ def customers_in(raw: bytes, existing: Sequence[Customer]) -> tuple[list[Custome
 
 
 def technicians_in(
-    raw: bytes, existing: Sequence[Technician]
+    raw: bytes, existing: Sequence[Technician], spellings: Spellings
 ) -> tuple[list[Technician], ImportResult]:
-    """The technicians to add from a file, and what happened to every other row.
-    A skill that differs from one already in use only in case or spacing takes
-    that spelling: matching a job to a technician is exact."""
+    """The technicians to add from a file, and what happened to every other row."""
     table = _read(raw, _TECHNICIAN_COLUMNS, ("name", "skills"))
     seen = {match_key(t.name) for t in existing}
-    spellings = {match_key(s): s for t in existing for s in sorted(t.skills)}
     new: list[Technician] = []
     skipped: list[ImportSkippedRow] = []
     errors: list[ImportRowError] = []
@@ -408,7 +405,7 @@ def technicians_in(
         problems: list[tuple[str | None, str]] = [(None, "extra_cells")] if row.extra else []
         written = [s.strip() for s in re.split(r"[,;|/+]", cells.get("skills", "")) if s.strip()]
         data: dict[str, Any] = {
-            "skills": list(dict.fromkeys(spellings.setdefault(match_key(s), s) for s in written)),
+            "skills": list(dict.fromkeys(spellings.spell(s) for s in written)),
             "max_jobs": cells.get("max_jobs") or DEFAULT_MAX_JOBS,
         }
         if name := _full_name(cells):
@@ -495,10 +492,10 @@ def devices_in(
     customers: Sequence[Customer],
     existing: Sequence[Device],
     roster: Sequence[str],
+    spellings: Spellings,
 ) -> tuple[list[Device], ImportResult]:
     """The devices to add from a file, and what happened to every other row.
-    `roster` is the technicians' skills: a skill in another case or spacing takes
-    that spelling, and one that no technician has is reported."""
+    `roster` is the technicians' skills: one that no technician has is reported."""
     table = _read(raw, _DEVICE_COLUMNS, ("skill",))
     if not {"customer", "phone"} & table.headers.keys():
         detail = "the file has no column for the customer's name or phone"
@@ -511,8 +508,6 @@ def devices_in(
     owned: dict[UUID, list[Device]] = {}
     for device in existing:
         owned.setdefault(device.customer_id, []).append(device)
-    spellings = {match_key(s): s for s in sorted(d.skill for d in existing)}
-    spellings |= {match_key(s): s for s in sorted(roster)}  # what jobs are matched on
     new: list[tuple[Device, Customer]] = []
     skipped: list[ImportSkippedRow] = []
     errors: list[ImportRowError] = []
@@ -523,7 +518,7 @@ def devices_in(
         if name := " ".join(v for k in _DEVICE_NAME if (v := cells.get(k))):
             data["name"] = name
         if skill := cells.get("skill"):
-            data["skill"] = spellings.setdefault(match_key(skill), skill)
+            data["skill"] = spellings.spell(skill)
         for key in _DATES:
             if value := cells.get(key):
                 try:

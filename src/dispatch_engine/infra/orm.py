@@ -89,6 +89,21 @@ class DeviceRow(TimestampedRow, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ServiceTypeRow(TimestampedRow, Base):
+    __tablename__ = "service_types"
+    __table_args__ = (
+        CheckConstraint("duration_min > 0", name="duration_positive"),
+        CheckConstraint("fee_kurus IS NULL OR fee_kurus >= 0", name="fee_not_negative"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(100))
+    skill: Mapped[str] = mapped_column(String(100))
+    duration_min: Mapped[int]
+    fee_kurus: Mapped[int | None]
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class JobRow(TimestampedRow, Base):
     __tablename__ = "jobs"
     __table_args__ = (
@@ -103,6 +118,9 @@ class JobRow(TimestampedRow, Base):
         # Never more collected than is charged, whatever writes the row.
         CheckConstraint(
             "paid_kurus >= 0 AND paid_kurus <= COALESCE(fee_kurus, 0)", name="paid_within_fee"
+        ),
+        CheckConstraint(
+            "quoted_fee_kurus IS NULL OR quoted_fee_kurus >= 0", name="quote_not_negative"
         ),
     )
 
@@ -124,6 +142,7 @@ class JobRow(TimestampedRow, Base):
     device_id: Mapped[UUID | None] = mapped_column(ForeignKey("devices.id"), index=True)
     device_label: Mapped[str | None] = mapped_column(String(170))  # name · serial number
     maintenance: Mapped[bool] = mapped_column(server_default=text("false"))
+    quoted_fee_kurus: Mapped[int | None]
     technician_id: Mapped[UUID | None] = mapped_column(ForeignKey("technicians.id"), nullable=True)
     scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The service slip (domain ServiceReport); work_done NULL means none was filed.

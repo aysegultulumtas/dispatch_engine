@@ -24,8 +24,8 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from dispatch_engine.api.csv_import import match_key, phone_key
-from dispatch_engine.domain import OPERATING_TZ
+from dispatch_engine.api.csv_import import phone_key
+from dispatch_engine.domain import OPERATING_TZ, match_key
 from dispatch_engine.infra.accounts import (
     MIN_PASSWORD,
     Account,

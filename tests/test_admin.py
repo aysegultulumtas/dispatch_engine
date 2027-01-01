@@ -33,6 +33,7 @@ from dispatch_engine.domain import (
     Payment,
     PaymentMethod,
     ServiceReport,
+    ServiceType,
     Technician,
 )
 from dispatch_engine.infra.accounts import Account, PostgresAccountStore, Role, hash_password
@@ -93,6 +94,7 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
                 address=ahmet.address,
                 location=ahmet.location,
                 notes="arka kapı",
+                quoted_fee_kurus=110_000,
             )
         )
         device = Device(
@@ -121,6 +123,7 @@ async def seed(sessions: async_sessionmaker[AsyncSession]) -> tuple[Customer, Jo
         visit.record_payment(paid.amount_kurus)
         await repo.add_payment(visit, paid)
         await repo.save_company(Company(name="Firma Isı", slip_note="Parça: altı ay."))
+        await repo.add_service_type(ServiceType("Kombi bakımı", "kombi", 45, 115_000))
         await repo.add_note(visit, "Ahmet Bey evde yoktu, komşusu 0535 000 00 00")
         loose = await repo.add_job(
             Job(
@@ -167,7 +170,11 @@ async def test_export_holds_everything_stored_and_no_password(
         "firma.csv",
         "cihazlar.csv",
         "odemeler.csv",
+        "hizmet-turleri.csv",
     }
+    assert "Kombi bakımı;kombi;45;1150,00;" in csv_of(files, "hizmet-turleri.csv")
+    assert "Söylenen ücret (TL)" in csv_of(files, "isler.csv")
+    assert ";1100,00" in csv_of(files, "isler.csv")
     money = csv_of(files, "odemeler.csv")
     assert "2026-12-07;" in money and ";1000,00;Nakit;Ahmet Bey'den elden;" in money
     assert ";1250,50;Parça" not in money  # fees stay with the jobs

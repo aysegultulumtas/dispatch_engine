@@ -13,6 +13,7 @@ from .exceptions import (
     NoFeeToCollect,
     PaymentExceedsBalance,
     ScheduleConflict,
+    ServiceTypeExists,
     SkillMismatch,
     TechnicianUnavailable,
 )
@@ -35,6 +36,7 @@ from .models import (
     PaymentMethod,
     Priority,
     ServiceReport,
+    ServiceType,
     Technician,
     TimeWindow,
 )
@@ -59,6 +61,7 @@ from .scheduling import (
     local_day,
     shift_bounds,
 )
+from .skills import Spellings, match_key
 
 __all__ = [
     "BUSIEST_CUSTOMERS",
@@ -104,8 +107,11 @@ __all__ = [
     "RunReport",
     "ScheduleConflict",
     "ServiceReport",
+    "ServiceType",
+    "ServiceTypeExists",
     "SkillMismatch",
     "Span",
+    "Spellings",
     "Technician",
     "TechnicianUnavailable",
     "TimeWindow",
@@ -121,6 +127,7 @@ __all__ = [
     "last_days",
     "legs_of",
     "local_day",
+    "match_key",
     "shift_bounds",
     "travel_minutes",
 ]

@@ -9,6 +9,7 @@ from dispatch_engine.demo.seed import (
     demo_customers,
     demo_devices,
     demo_history,
+    demo_service_types,
 )
 from dispatch_engine.domain import OPERATING_TZ, DispatchEngine, JobStatus, booked_by_technician
 
@@ -111,3 +112,12 @@ def test_the_demo_has_past_visits_with_money_in_and_out() -> None:
         assert visit.paid_kurus == (payment.amount_kurus if payment else 0)
     owed = [visit.balance_kurus for visit, _ in history]
     assert 0 in owed and any(owed)  # some settled, some still to collect
+
+
+def test_every_demo_service_type_is_work_the_crew_does() -> None:
+    technicians, jobs = build_demo(DAY)
+    crew = {skill for t in technicians for skill in t.skills}
+    offered = demo_service_types()
+    assert {s.skill for s in offered} == crew == {j.skill for j in jobs}
+    assert len({s.name for s in offered}) == len(offered)
+    assert any(s.fee_kurus is None for s in offered)  # one that is priced on site

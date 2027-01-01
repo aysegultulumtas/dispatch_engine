@@ -159,3 +159,26 @@ def test_the_list_says_what_each_customer_has(client: TestClient) -> None:
         for c in (customer, quiet)
     ]
     assert counts == [(2, 1, 1), (0, 0, 0)]
+
+
+def test_a_callers_last_visits_come_newest_first(client: TestClient) -> None:
+    """What the office reads while the customer is still on the line."""
+    customer, other = _customer(client), _customer(client, name="Zeynep")
+
+    def visit(day: int, who: dict[str, Any]) -> str:
+        hours = {
+            "window_start": f"2027-03-{day:02}T09:00:00+03:00",
+            "window_end": f"2027-03-{day:02}T12:00:00+03:00",
+        }
+        return str(_job(client, who, **hours)["id"])
+
+    by_day = {day: visit(day, customer) for day in (4, 2, 5, 3)}  # not entered in order
+    visit(6, other)
+
+    params: dict[str, Any] = {"customer_id": customer["id"], "latest": True, "limit": 3}
+    page = client.get("/v1/jobs", params=params)
+    assert [j["id"] for j in page.json()] == [by_day[5], by_day[4], by_day[3]]
+    params["cursor"] = page.headers["X-Next-Cursor"]
+    rest = client.get("/v1/jobs", params=params)
+    assert [j["id"] for j in rest.json()] == [by_day[2]]
+    assert "X-Next-Cursor" not in rest.headers

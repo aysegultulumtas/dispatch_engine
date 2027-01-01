@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
@@ -21,11 +21,13 @@ from .exceptions import (
     NoFeeToCollect,
     PaymentExceedsBalance,
     ScheduleConflict,
+    ServiceTypeExists,
     SkillMismatch,
     TechnicianUnavailable,
 )
 from .geo import GeoPoint
 from .scheduling import add_months, check_fit, local_clock, local_day, shift_bounds
+from .skills import match_key
 
 if TYPE_CHECKING:
     from .explain import RunReport
@@ -139,6 +141,29 @@ class Company:
 
 
 @dataclass
+class ServiceType:
+    """A visit the firm sells by name. Picking it fills in a new job, which keeps its
+    own copy: a later price or duration is for the jobs after it."""
+
+    name: str
+    skill: str
+    duration_min: int = 60
+    fee_kurus: int | None = None  # None: priced on site
+    id: UUID = field(default_factory=uuid4)
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        if self.duration_min <= 0:
+            raise ValueError("duration must be positive")
+        if self.fee_kurus is not None and self.fee_kurus < 0:
+            raise ValueError("fee cannot be negative")
+
+    def ensure_new(self, listed: Iterable[ServiceType]) -> None:
+        if any(s.id != self.id and match_key(s.name) == match_key(self.name) for s in listed):
+            raise ServiceTypeExists(f"there already is a service type called “{self.name}”")
+
+
+@dataclass
 class Job:
     """A unit of field work.
 
@@ -163,6 +188,7 @@ class Job:
     device_id: UUID | None = None  # the customer's appliance this visit is for
     device_label: str | None = None  # copied from it, as the technician sees it
     maintenance: bool = False  # finishing it sets the device's next maintenance date
+    quoted_fee_kurus: int | None = None  # what the customer was told; owed is the report's fee
     status: JobStatus = JobStatus.PENDING
     technician_id: UUID | None = None
     scheduled_start: datetime | None = None
@@ -216,6 +242,7 @@ class Job:
             self.device_id,
             self.device_label,
             self.maintenance,
+            self.quoted_fee_kurus,
         )
 
     def use_device(self, device: Device) -> None:
@@ -247,6 +274,7 @@ class Job:
         self.device_id = updated.device_id
         self.device_label = updated.device_label
         self.maintenance = updated.maintenance
+        self.quoted_fee_kurus = updated.quoted_fee_kurus
 
     def follow_customer(self, before: Customer, after: Customer) -> bool:
         """Pick up a corrected name or phone if this job is still ahead and still

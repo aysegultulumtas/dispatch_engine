@@ -39,6 +39,7 @@ from dispatch_engine.domain import (
     Priority,
     RunReport,
     ServiceReport,
+    ServiceType,
     Technician,
     TimeWindow,
     Unplaced,
@@ -693,6 +694,66 @@ async def test_service_reports_and_company_details_are_stored(session: AsyncSess
     assert await repo.get_company() == Company(name="Ada Klima Ltd")
     kinds = [e.kind for e in await repo.list_job_events(job.id)]
     assert kinds.count(JobEventKind.REPORTED) == 1
+
+
+async def test_service_types_and_the_quoted_fee_are_stored(session: AsyncSession) -> None:
+    repo = PostgresRepository(session, actor="test")
+    wanted = ("Şofben tamiri", "Çatı kontrolü", "Su kaçağı")
+    types = [ServiceType(name, "tesisat", 90, 75_000) for name in wanted]
+    for service in types:
+        await repo.add_service_type(service)
+    job = await repo.add_job(Job(title="Su kaçağı", skill="tesisat", quoted_fee_kurus=75_000))
+    await repo.commit()
+
+    by_name = [types[1], types[2], types[0]]
+    assert await repo.list_service_types() == by_name
+    assert await repo.list_service_types(1, (by_name[0].name, by_name[0].id)) == [by_name[1]]
+    assert await repo.get_service_type(types[0].id) == types[0]
+    stored = await repo.get_job(job.id)
+    assert stored is not None and stored.quoted_fee_kurus == 75_000
+
+    types[0].fee_kurus = None
+    await repo.update_service_type(types[0])
+    await repo.delete_service_type(types[1])
+    await repo.commit()
+    assert await repo.list_service_types() == [types[2], types[0]]
+    assert await repo.get_service_type(types[1].id) is None
+    kept = await session.scalar(text("SELECT count(*) FROM service_types"))
+    assert kept == 3  # removed from the list, not from the database
+
+
+async def test_two_offices_at_once_cannot_split_a_skill_or_a_name(session: AsyncSession) -> None:
+    """Each looks at what is there and then adds to it: without the write lock both
+    would look before either had added."""
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+
+    async def db_session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[get_db_session] = db_session
+    app.dependency_overrides[rate_limit] = lambda: None
+    spellings = ("Kombi", "KOMBİ", "kombi", "KOMBI", "kombı")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers={"X-API-Key": "test-key"}
+    ) as client:
+        technicians = [
+            client.post("/v1/technicians", json={"name": s, "max_jobs": 1, "skills": [s]})
+            for s in spellings
+        ]
+        jobs = [client.post("/v1/jobs", json={"title": s, "skill": s}) for s in spellings]
+        types = [
+            client.post("/v1/service-types", json={"name": f"{s} bakımı", "skill": s})
+            for s in spellings
+        ]
+        done = await asyncio.gather(*technicians, *jobs, *types)
+
+    codes = [r.status_code for r in done]
+    assert codes[:10] == [201] * 10
+    assert sorted(codes[10:]) == [201, 409, 409, 409, 409]
+    repo = PostgresRepository(session, actor="test")
+    assert len(await repo.list_skills()) == 1
 
 
 async def test_devices_are_listed_when_due_and_go_with_their_customer(

@@ -16,8 +16,8 @@ from datetime import UTC, datetime, time, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dispatch_engine.api.csv_import import match_key, phone_key
-from dispatch_engine.domain import OPERATING_TZ, UNFINISHED_STATUSES, JobStatus
+from dispatch_engine.api.csv_import import phone_key
+from dispatch_engine.domain import OPERATING_TZ, UNFINISHED_STATUSES, JobStatus, match_key
 from dispatch_engine.infra.orm import (
     AccountRow,
     CompanyRow,
@@ -26,6 +26,7 @@ from dispatch_engine.infra.orm import (
     JobEventRow,
     JobRow,
     PaymentRow,
+    ServiceTypeRow,
     TechnicianRow,
 )
 from dispatch_engine.infra.postgres import PostgresRepository
@@ -290,6 +291,7 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                 "Kayıtlı cihaz",
                 "Periyodik bakım",
                 "Ödenen (TL)",
+                "Söylenen ücret (TL)",
             ],
             (
                 [
@@ -318,6 +320,7 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     j.device_label,
                     _yes(j.maintenance),
                     _lira(j.paid_kurus) if j.fee_kurus else "",
+                    _lira(j.quoted_fee_kurus),
                 ]
                 for j in jobs
             ),
@@ -421,6 +424,16 @@ async def export_files(session: AsyncSession, person: PersonRecords | None) -> d
                     _yes(t.deleted_at),
                 ]
                 for t in technicians
+            ),
+        )
+        services = (
+            await session.execute(select(ServiceTypeRow).order_by(ServiceTypeRow.created_at))
+        ).scalars()
+        files["hizmet-turleri.csv"] = _csv(
+            ["Ad", "Beceri", "Süre (dk)", "Ücret (TL)", "Silindi"],
+            (
+                [s.name, s.skill, s.duration_min, _lira(s.fee_kurus), _yes(s.deleted_at)]
+                for s in services
             ),
         )
         companies = (await session.execute(select(CompanyRow))).scalars()

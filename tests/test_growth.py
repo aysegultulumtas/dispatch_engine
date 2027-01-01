@@ -30,6 +30,7 @@ from dispatch_engine.domain import (
     Payment,
     PaymentMethod,
     ServiceReport,
+    ServiceType,
     Span,
     Technician,
     TimeWindow,
@@ -125,6 +126,7 @@ async def test_everyday_requests_leave_the_history_in_the_database(session: Asyn
         ("GET", f"/v1/jobs?day={TODAY}", None),
         ("PUT", f"/v1/technicians/{ada.id}", team),
         ("PUT", f"/v1/customers/{ayse.id}", {"name": "Ayşe K.", "phone": "0532 000 00 02"}),
+        ("POST", "/v1/jobs", {"title": "New", "skill": "HVAC"}),
         ("POST", f"/v1/jobs/{waiting.id}/assign", slot),
         ("DELETE", f"/v1/customers/{ayse.id}", None),
         ("DELETE", f"/v1/technicians/{ada.id}", None),
@@ -136,7 +138,8 @@ async def test_everyday_requests_leave_the_history_in_the_database(session: Asyn
         for method, url, body in office:
             with jobs_read() as seen:
                 r = await client.request(method, url, json=body)
-            assert r.status_code in (200, 409), r.text  # both have work ahead: not removed
+            # 409: both have work ahead, so neither is removed.
+            assert r.status_code in (200, 201, 409), r.text
             assert not seen & past, f"{method} {url} read finished jobs"
 
     async with AsyncClient(transport=transport, base_url="https://test") as phone:
@@ -209,7 +212,11 @@ async def _same_history(repos: tuple[InMemoryRepository, PostgresRepository]) ->
         for n in range(60)
         for due in [rng.choice((None, TODAY + timedelta(days=rng.randint(-5, 40))))]
     ]
+    services = [ServiceType(f"Type {s}", s) for s in ("petek", "hvac", "Çatı", "montaj")]
     for repo in repos:
+        for service in services:
+            await repo.add_service_type(copy.deepcopy(service))
+        await repo.delete_service_type(copy.deepcopy(services[3]))
         for technician in team:
             await repo.add_technician(copy.deepcopy(technician))
         for customer in customers:
@@ -257,12 +264,29 @@ async def test_the_database_counts_like_the_plain_definition(session: AsyncSessi
         {"span": Span(first=TODAY)},
         {"span": Span(last=TODAY), "technician_id": team[2].id},
         {"unpaid": True},
+        {"latest": True},
+        {"latest": True, "customer_id": linked, "limit": 3},
+        {"latest": True, "unpaid": True},
         {"status": []},
     )
     for wanted in filters:
         listed = [[j.id for j in await repo.list_jobs(**wanted)] for repo in (plain, stored)]
         assert listed[0] == listed[1], wanted
         assert listed[0] or wanted.get("status") == [], f"{wanted} matched nothing"
+
+    middle = (await plain.list_jobs(latest=True))[200]
+    after = (middle.when, middle.id)
+    pages = [await repo.list_jobs(50, after, latest=True) for repo in (plain, stored)]
+    assert [j.id for j in pages[0]] == [j.id for j in pages[1]]
+    assert len(pages[0]) == 50 and max(j.when for j in pages[0]) <= middle.when
+
+    # The team's own first, then what is offered, then what is owned or waiting.
+    # "montaj" went with the service type that had it.
+    skills = [await repo.list_skills() for repo in (plain, stored)]
+    assert skills[0] == skills[1]
+    assert skills[0][0] == "hvac" and {"petek", "Çatı", "çatı"} < set(skills[0])
+    assert "montaj" not in skills[0]
+    assert await plain.list_service_types() == await stored.list_service_types()
 
     typed = ("", "cigdem", "ÇİĞDEM kaya", "isik", "kazim", "kaya", "100% pl", "no:7", "%", "zzz")
     for q in (*typed, "0532", "(0532) 1", "07"):

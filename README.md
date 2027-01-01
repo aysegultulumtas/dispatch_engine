@@ -23,6 +23,10 @@ a switch in the header.
 
 **For the dispatcher**
 
+- A job is opened while the customer is on the phone. Find the caller by number
+  or name, see their appliances and last jobs, pick a service type (title, skill,
+  duration and price fill in), then tap a day and an arrival time. For a saved
+  customer that is eight taps on a phone; a browser test counts them.
 - A queue of waiting jobs, most urgent first, coloured when an arrival window
   is about to close or has been missed.
 - A timeline per technician, and a map of jobs and technician bases.
@@ -37,6 +41,8 @@ a switch in the header.
   that would break a booked job (a skill it needs, a shift it no longer fits)
   is refused with the reason, and a job's edits are kept in its history. A place
   is set by clicking the map, or by pasting coordinates or a map link.
+- The firm's own service types (name, skill, duration, price), typed in or
+  started from a ready-made list for its trade.
 - Saved customers with their job history, and a report of jobs by status,
   technician, skill and customer with a CSV export.
 - The team, the customer list and the customers' appliances can be loaded from
@@ -163,6 +169,9 @@ worker/   batch dispatch runs, hourly maintenance sweep, twice-daily demo reset
   optimizer all pass the same `check_fit`. Writes lock the technician, then
   the job, so two dispatchers cannot book the same hour twice; a test proves
   this, and it fails when the lock is removed.
+- **One spelling per skill.** Work is matched to technicians by exact text.
+  Whoever writes a skill (a form, a spreadsheet, the API) gets the spelling that
+  is already in use, so "Kombi" and "KOMBİ" never end up as two skills.
 - **Server-side sessions, not JWTs.** A session can be revoked (sign-out,
   demo reset). The UI reaches the API through its own origin, so the cookie
   is first-party in every browser, Safari and iOS included.
@@ -183,13 +192,13 @@ worker/   batch dispatch runs, hourly maintenance sweep, twice-daily demo reset
 
 ## Quality
 
-- **Backend:** more than 300 tests, run in CI against real PostgreSQL and Redis
+- **Backend:** about 400 tests, run in CI against real PostgreSQL and Redis
   (concurrency, sessions, idempotency, optimizer invariants on random
   scenarios); `ruff` and `mypy --strict`; migrations tested down and up again.
 - **Web app:** `tsc`, ESLint, Vitest, and Playwright end-to-end tests in CI
   against this backend: drag-and-drop booking, a rejected move, an optimizer
-  run, the technician flow on a phone-sized screen, sign-ins, CSV import,
-  maintenance and reports.
+  run, opening a job and the technician flow on a phone-sized screen, sign-ins,
+  CSV import, maintenance and reports.
 - **Accessibility:** Lighthouse scored 100 on the board, runs, sign-in and
   technician screens (December 2026). Every drag-and-drop action has a keyboard
   alternative.
@@ -287,12 +296,16 @@ the root so probes never depend on an API version.
 | POST   | `/v1/devices`                   | `{customer_id, name, skill, serial_number?, warranty_until?, interval_months?, last_maintenance_on?, next_due_on?, notes?}`; the next date defaults to last maintenance plus the interval (12 months) |
 | GET    | `/v1/devices`                   | paginated; `?customer_id=` for one customer's   |
 | PUT, DELETE | `/v1/devices/{id}`         | replace or remove; a new name or serial number reaches its unfinished jobs |
+| POST, GET | `/v1/service-types`          | `{name, skill, duration_min?, fee_kurus?}`; what the firm sells by name, no name twice; listed by name, paginated |
+| PUT, DELETE | `/v1/service-types/{id}`   | replace or remove; jobs already opened do not change |
+| GET    | `/v1/service-types/starter-sets` | ready-made lists by trade                      |
+| POST   | `/v1/service-types/starter-sets/{key}` | add one, except what is already there; answers with what was added |
 | GET    | `/v1/maintenance`               | devices due by `?by=YYYY-MM-DD` (default: in 30 days), oldest first, paginated, with the customer and any visit already opened |
 | POST   | `/v1/technicians/import`, `/v1/customers/import` | a CSV body (at most 1 MB, 5,000 rows, Turkish or English headers); adds the new rows, reports the others by row and column |
 | POST   | `/v1/devices/import`            | the same for appliances; a row finds its registered owner by name and phone (and address, for an owner with two), and is left out if none or several fit |
 | POST   | `.../import/preview`            | the same report, writing nothing                |
-| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?}`; the device must be that customer's |
-| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated and narrowed by any of `?status=` (repeatable), `?technician_id=`, `?customer_id=`, `?from=` and `?to=` (the day a job is booked for, else its window's, else the day it was entered); `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings, `?unpaid=true` the visits with money still owed, longest waiting first |
+| POST   | `/v1/jobs`                      | `{title, skill, priority?, duration_min?, window_start?, window_end?, lat?, lng?, address?, customer_id?, customer_name?, customer_phone?, notes?, device_id?, maintenance?, quoted_fee_kurus?}`; the device must be that customer's; the quoted fee is what they were told, not what is owed |
+| GET    | `/v1/jobs`, `/v1/jobs/{id}`     | list is paginated and narrowed by any of `?status=` (repeatable), `?technician_id=`, `?customer_id=`, `?from=` and `?to=` (the day a job is booked for, else its window's, else the day it was entered); `?day=YYYY-MM-DD` keeps the waiting jobs and that day's bookings, `?unpaid=true` the visits with money still owed, longest waiting first; `?latest=true` puts the last visit first |
 | PUT    | `/v1/jobs/{id}`                 | replace a waiting or booked job's details; a booked one must still fit |
 | DELETE | `/v1/jobs/{id}`                 | waiting or cancelled jobs only                  |
 | GET    | `/v1/jobs/{id}/events`          | audit trail: status and schedule changes + actor |

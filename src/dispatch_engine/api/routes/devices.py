@@ -6,12 +6,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
-from dispatch_engine.domain import Device, local_day
+from dispatch_engine.domain import Device, Spellings, local_day
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 from dispatch_engine.infra.repository import by_created
 
 from ..csv_import import CSV_BODY, devices_in
-from ..deps import Repository
+from ..deps import Repository, spellings_in_use
 from ..pagination import ByDay, PageParams
 from ..schemas import (
     CustomerRead,
@@ -39,10 +39,12 @@ async def _locked(repo: RepositoryProtocol, device_id: UUID) -> Device:
 
 @router.post("/devices", status_code=status.HTTP_201_CREATED)
 async def create_device(payload: DeviceCreate, repo: Repository) -> DeviceRead:
+    spellings = await spellings_in_use(repo)
     # Locked, so the customer cannot be removed before the commit.
     if await repo.get_customer(payload.customer_id, for_update=True) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="customer not found")
     device = payload.to_domain(payload.customer_id)
+    device.skill = spellings.spell(device.skill)
     device.plan()
     await repo.add_device(device)
     await repo.commit()
@@ -51,7 +53,10 @@ async def create_device(payload: DeviceCreate, repo: Repository) -> DeviceRead:
 
 async def _from_file(repo: RepositoryProtocol, raw: bytes) -> tuple[list[Device], ImportResult]:
     roster = [skill for t in await repo.list_technicians() for skill in t.skills]
-    return devices_in(raw, await repo.list_customers(), await repo.list_devices(), roster)
+    spellings = Spellings(await repo.list_skills())
+    return devices_in(
+        raw, await repo.list_customers(), await repo.list_devices(), roster, spellings
+    )
 
 
 @router.post("/devices/import/preview", openapi_extra=CSV_BODY)
@@ -90,9 +95,12 @@ async def list_devices(
 async def update_device(device_id: UUID, payload: DeviceDetails, repo: Repository) -> DeviceRead:
     """Replace a device's details. A new name or serial number also reaches its
     unfinished jobs."""
+    spellings = await spellings_in_use(repo)
     device = await _locked(repo, device_id)
     jobs = await repo.list_unfinished_jobs_for_devices([device_id])
-    for job in device.revise(payload.to_domain(device.customer_id), jobs):
+    updated = payload.to_domain(device.customer_id)
+    updated.skill = spellings.spell(updated.skill)
+    for job in device.revise(updated, jobs):
         await repo.update_job(job)
     await repo.update_device(device)
     await repo.commit()

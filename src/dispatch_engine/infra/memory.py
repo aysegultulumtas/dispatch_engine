@@ -29,6 +29,7 @@ from dispatch_engine.domain import (
     ReportRow,
     ReportTotals,
     ServiceReport,
+    ServiceType,
     Span,
     Technician,
     last_days,
@@ -93,6 +94,7 @@ class InMemoryRepository:
         self._job_details: dict[UUID, tuple[object, ...]] = {}  # to spot an edit
         self._job_reports: dict[UUID, ServiceReport | None] = {}  # to spot a new slip
         self._company: Company | None = None
+        self._service_types: dict[UUID, ServiceType] = {}
         self._payments: dict[UUID, Payment] = {}
         self._job_events: list[JobEvent] = []
         self._dispatch_runs: dict[UUID, DispatchRun] = {}
@@ -209,6 +211,36 @@ class InMemoryRepository:
             if j.device_id in wanted and j.status in UNFINISHED_STATUSES
         ]
 
+    async def add_service_type(self, service: ServiceType) -> ServiceType:
+        self._service_types[service.id] = service
+        return service
+
+    async def get_service_type(self, service_type_id: UUID) -> ServiceType | None:
+        return self._service_types.get(service_type_id)
+
+    async def list_service_types(
+        self, limit: int | None = None, after: tuple[str, UUID] | None = None
+    ) -> list[ServiceType]:
+        return _page(
+            self._service_types.values(),
+            limit,
+            (_alphabetical(after[0]), after[1]) if after else None,
+            lambda s: (_alphabetical(s.name), s.id),
+        )
+
+    async def update_service_type(self, service: ServiceType) -> None:
+        self._service_types[service.id] = service
+
+    async def delete_service_type(self, service: ServiceType) -> None:
+        del self._service_types[service.id]
+
+    async def list_skills(self) -> list[str]:
+        ranked = [(1, s) for t in self._technicians.values() for s in t.skills]
+        ranked += [(2, s.skill) for s in self._service_types.values()]
+        ranked += [(3, d.skill) for d in self._devices.values()]
+        ranked += [(3, j.skill) for j in self._jobs.values() if j.status in UNFINISHED_STATUSES]
+        return list(dict.fromkeys(skill for _, skill in sorted(ranked)))
+
     async def add_job(self, job: Job) -> Job:
         self._jobs[job.id] = job
         self._job_state[job.id] = (job.status, job.technician_id, job.scheduled_start)
@@ -242,6 +274,7 @@ class InMemoryRepository:
         technician_id: UUID | None = None,
         customer_id: UUID | None = None,
         span: Span = EVER,
+        latest: bool = False,
     ) -> list[Job]:
         jobs = [
             j
@@ -259,7 +292,8 @@ class InMemoryRepository:
                 if j.status is JobStatus.PENDING
                 or (j.scheduled_start is not None and day[0] <= j.scheduled_start < day[1])
             ]
-        return _page(jobs, limit, after, (lambda j: (j.when, j.id)) if unpaid else by_created)
+        position = (lambda j: (j.when, j.id)) if unpaid or latest else by_created
+        return _page(jobs, limit, after, position, descending=latest)
 
     async def job_report(self, days: int | None, today: date) -> JobReport:
         jobs = await self.list_jobs()

@@ -23,7 +23,7 @@ from dispatch_engine.domain import (
 )
 from dispatch_engine.infra.repository import Repository as RepositoryProtocol
 
-from ..deps import Engine, Repository
+from ..deps import Engine, Repository, spellings_in_use
 from ..pagination import PageParams
 from ..schemas import (
     AssignRequest,
@@ -79,8 +79,10 @@ async def _known_device(repo: RepositoryProtocol, device_id: UUID) -> Device:
 
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=staff_only)
 async def create_job(payload: JobCreate, repo: Repository) -> JobRead:
+    spellings = await spellings_in_use(repo)
     await _known_customer(repo, payload.customer_id)
     job = payload.to_domain()
+    job.skill = spellings.spell(job.skill)
     if payload.device_id:
         job.use_device(await _known_device(repo, payload.device_id))
     await repo.add_job(job)
@@ -108,8 +110,11 @@ async def list_jobs(
     customer_id: UUID | None = None,
     first: FirstDay = None,
     last: LastDay = None,
+    latest: Annotated[
+        bool, Query(description="the latest visit first, by the same day `from` and `to` go by")
+    ] = False,
 ) -> list[JobRead]:
-    """Oldest entry first; every filter given must hold."""
+    """Oldest entry first, unless asked otherwise; every filter given must hold."""
     jobs = await repo.list_jobs(
         limit=page.fetch_limit,
         after=page.after,
@@ -119,8 +124,10 @@ async def list_jobs(
         technician_id=technician_id,
         customer_id=customer_id,
         span=Span(first, last),
+        latest=latest,
     )
-    listed = page.apply(jobs, response, lambda j: (j.when if unpaid else j.created_at, j.id))
+    by_day = unpaid or latest
+    listed = page.apply(jobs, response, lambda j: (j.when if by_day else j.created_at, j.id))
     return [JobRead.from_domain(j) for j in listed]
 
 
@@ -244,6 +251,7 @@ async def complete_job(job_id: UUID, repo: Repository, principal: CurrentPrincip
 async def update_job(job_id: UUID, payload: JobCreate, repo: Repository) -> JobRead:
     """Replace a waiting or booked job's details; a booked one must still fit (409)."""
     # Customer, technician, job: the lock order every writer follows.
+    spellings = await spellings_in_use(repo)
     await _known_customer(repo, payload.customer_id)
     seen = await _job_or_404(repo, job_id)
     holder = seen.technician_id
@@ -253,6 +261,7 @@ async def update_job(job_id: UUID, payload: JobCreate, repo: Repository) -> JobR
         raise HTTPException(status.HTTP_409_CONFLICT, detail="the job just moved, reload it")
     booked = booked_by_technician(await repo.list_open_jobs()).get(holder, []) if holder else []
     updated = payload.to_domain()
+    updated.skill = spellings.spell(updated.skill)
     if payload.device_id:
         if (payload.device_id, payload.customer_id) == (job.device_id, job.customer_id):
             updated.device_id, updated.device_label = job.device_id, job.device_label

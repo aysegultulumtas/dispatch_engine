@@ -49,6 +49,12 @@ class DeviceNotOfCustomer(DomainError):
     code = "device_not_of_customer"
 
 
+class ServiceTypeExists(DomainError):
+    """Two service types with one name could not be told apart when picking."""
+
+    code = "service_type_exists"
+
+
 class ChargedUnderWarranty(DomainError):
     """A repair under warranty cannot carry a fee."""
 

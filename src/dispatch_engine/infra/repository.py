@@ -31,6 +31,7 @@ from dispatch_engine.domain import (
     MoneySummary,
     Payment,
     ReportRow,
+    ServiceType,
     Span,
     Technician,
 )
@@ -136,12 +137,26 @@ class Repository(Protocol):
     ) -> list[tuple[Device, Customer]]: ...
     async def list_unfinished_jobs_for_devices(self, device_ids: Sequence[UUID]) -> list[Job]: ...
 
+    # What the firm sells by name, in Turkish alphabetical order; soft delete.
+    async def add_service_type(self, service: ServiceType) -> ServiceType: ...
+    async def get_service_type(self, service_type_id: UUID) -> ServiceType | None: ...
+    async def list_service_types(
+        self, limit: int | None = None, after: tuple[str, UUID] | None = None
+    ) -> list[ServiceType]: ...
+    async def update_service_type(self, service: ServiceType) -> None: ...
+    async def delete_service_type(self, service: ServiceType) -> None: ...
+
+    # Every skill as it is written somewhere that still counts: the team's first (what
+    # jobs are matched on), then the service types', then devices and unfinished jobs.
+    async def list_skills(self) -> list[str]: ...
+
     async def add_job(self, job: Job) -> Job: ...
     async def get_job(self, job_id: UUID, *, for_update: bool = False) -> Job | None: ...
     # Every filter given must hold. `day` keeps what a dispatcher's day view needs:
     # every pending job, plus every job scheduled within [start, end). `span` goes by
-    # the day of Job.when. `unpaid` also orders by it: who has owed longest first, and
-    # `after` is then a (when, id).
+    # the day of Job.when. `unpaid` also orders by it: who has owed longest first.
+    # `latest` turns that order round: the last visit first. With either, `after` is a
+    # (when, id).
     async def list_jobs(
         self,
         limit: int | None = None,
@@ -153,6 +168,7 @@ class Repository(Protocol):
         technician_id: UUID | None = None,
         customer_id: UUID | None = None,
         span: Span = EVER,
+        latest: bool = False,
     ) -> list[Job]: ...
     async def get_jobs(self, job_ids: Sequence[UUID]) -> list[Job]: ...
     # A payment is written together with its job's new total and a history event.

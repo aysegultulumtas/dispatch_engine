@@ -18,10 +18,10 @@ from dispatch_engine.api.app import create_app
 from dispatch_engine.api.deps import get_db_session
 from dispatch_engine.api.ratelimit import rate_limit
 from dispatch_engine.demo import __main__ as demo_cli
-from dispatch_engine.demo.seed import demo_loaded_at, reset_demo
-from dispatch_engine.domain import OPERATING_TZ
+from dispatch_engine.demo.seed import demo_loaded_at, demo_service_types, reset_demo
+from dispatch_engine.domain import OPERATING_TZ, ServiceType
 from dispatch_engine.infra.db import Base
-from dispatch_engine.infra.orm import AccountRow, CompanyRow
+from dispatch_engine.infra.orm import AccountRow, CompanyRow, ServiceTypeRow
 from dispatch_engine.infra.postgres import PostgresRepository
 from dispatch_engine.worker.demo_reset import reset_due, reset_if_due
 
@@ -91,6 +91,8 @@ async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: Asy
 
         await reset_demo(session, datetime.now(OPERATING_TZ).date())
         first = await demo_loaded_at(session)
+        visitors = ServiceType("Anything a visitor typed", "hvac")
+        await PostgresRepository(session, actor="test").add_service_type(visitors)
         await session.commit()  # end the read so the next load time is a new transaction's
 
         done = await client.post("/v1/admin/demo/reset")
@@ -101,6 +103,8 @@ async def test_reset_endpoint_refuses_a_database_that_is_not_a_demo(session: Asy
     assert first is not None and reloaded is not None and reloaded > first
     repo = PostgresRepository(session, actor="test")
     assert len(await repo.list_technicians()) == 8
+    offered = {s.name for s in await repo.list_service_types()}
+    assert offered == {s.name for s in demo_service_types()}  # the visitor's is gone
     # One load's worth of past visits, not two: the reset wiped the payments too.
     assert len(await repo.list_payments(date(2000, 1, 1))) == 4
     assert len(await repo.list_jobs(unpaid=True)) == 3
@@ -122,14 +126,17 @@ async def test_command_line_reset_refuses_real_data(
     assert await session.scalar(select(AccountRow.email)) == "op@firm.test"
 
     await session.delete(admin)
-    company = CompanyRow(id=1, name="Firma Isı")  # typed in before anything else
-    session.add(company)
-    await session.commit()
-    with pytest.raises(SystemExit, match="refusing to wipe"):
-        await demo_cli._reset(day)
-
-    await session.delete(company)
-    await session.commit()
+    # Typed in before anything else.
+    for first in (
+        CompanyRow(id=1, name="Firma Isı"),
+        ServiceTypeRow(name="Kombi bakımı", skill="kombi", duration_min=45),
+    ):
+        session.add(first)
+        await session.commit()
+        with pytest.raises(SystemExit, match="refusing to wipe"):
+            await demo_cli._reset(day)
+        await session.delete(first)
+        await session.commit()
     await demo_cli._reset(day)  # an empty database is fair game
     await session.commit()
     await demo_cli._reset(day)  # and so is one that already is the demo
