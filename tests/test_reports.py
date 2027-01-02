@@ -138,6 +138,7 @@ def test_the_report_and_its_rows_over_http(client: TestClient, repo: InMemoryRep
         "name": "hvac",
         "jobs": 4,
         "completed": 1,
+        "incomplete": 0,
         "ahead": 2,
         "done_minutes": 90,
     }

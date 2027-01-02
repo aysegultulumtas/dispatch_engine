@@ -63,6 +63,7 @@ class ReportLine:
     name: str | None  # None: a technician off the roster, a customer no job names
     jobs: int = 0
     completed: int = 0  # the work is done, as in the totals
+    incomplete: int = 0  # visits that ended without that
     ahead: int = 0  # waiting or booked
     done_minutes: int = 0  # planned minutes of the jobs completed
 

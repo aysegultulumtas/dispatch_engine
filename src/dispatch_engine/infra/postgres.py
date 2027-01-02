@@ -817,9 +817,10 @@ class PostgresRepository:
         counted = [kept, *_within(span)]
 
         jobs, completed = func.count(JobRow.id), func.count(JobRow.id).filter(_DONE)
-        numbers = (
+        numbers = (  # in ReportLine's order
             jobs,
             completed,
+            func.count(JobRow.outcome),
             func.count(JobRow.id).filter(JobRow.status.in_(_UNFINISHED)),
             func.coalesce(func.sum(JobRow.duration_min).filter(_DONE), 0),
         )

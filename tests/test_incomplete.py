@@ -292,7 +292,8 @@ def test_the_report_counts_work_done_apart_from_visits_that_did_not_finish_it(
         "cancelled": 0,
     }
     [line] = report["technicians"]
-    assert (line["key"], line["jobs"], line["completed"], line["ahead"]) == (ada, 4, 1, 0)
+    counted = [line[k] for k in ("jobs", "completed", "incomplete", "ahead")]
+    assert (line["key"], counted) == (ada, [4, 1, 3, 0])
     assert line["done_minutes"] == 45  # of the one that was done
     assert (report["skills"][0]["completed"], report["skills"][0]["ahead"]) == (1, 3)
 

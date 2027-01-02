@@ -913,6 +913,7 @@ class ReportLineRead(_FromDomain):
     name: str | None
     jobs: int
     completed: int
+    incomplete: int  # visits that ended with the work not done
     ahead: int  # waiting or booked
     done_minutes: int  # planned minutes of the jobs completed
 

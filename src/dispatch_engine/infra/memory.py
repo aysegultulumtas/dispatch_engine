@@ -80,8 +80,15 @@ def _owes(job: Job) -> bool:
 
 def _line(key: str, name: str | None, jobs: Sequence[Job]) -> ReportLine:
     done = [j for j in jobs if j.is_done]
-    ahead = sum(j.status in UNFINISHED_STATUSES for j in jobs)
-    return ReportLine(key, name, len(jobs), len(done), ahead, sum(j.duration_min for j in done))
+    return ReportLine(
+        key,
+        name,
+        jobs=len(jobs),
+        completed=len(done),
+        incomplete=sum(j.outcome is not None for j in jobs),
+        ahead=sum(j.status in UNFINISHED_STATUSES for j in jobs),
+        done_minutes=sum(j.duration_min for j in done),
+    )
 
 
 class InMemoryRepository:
